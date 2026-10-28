@@ -1909,9 +1909,13 @@ export struct DatabaseView {
       onSuccessMessage: (successMessage: SuccessMessage) => {
         // 主线程 m0 还原（大库可达数秒）：刷新条停留在"加载完成"会误导，切到"正在打开数据库"；
         // 先让文案渲染再进入还原（流式解析以微任务连续执行会饿死渲染队列，文案否则迟到 1.4s）
-        this.refreshText = $r('app.string.opening_database');
+        const openingText: string = ResourceManager.getString($r('app.string.opening_database'));
+        this.refreshText = openingText;
         setTimeout(() => {
-          KdbxUtils.successMessageToKdbx(successMessage, loadParam).then((database: Kdbx) => {
+          // 还原期间解析器周期让出事件循环并回调进度，刷新条实时显示百分比
+          KdbxUtils.successMessageToKdbx(successMessage, loadParam, undefined, (percent: number) => {
+            this.refreshText = `${openingText} ${percent}%`;
+          }).then((database: Kdbx) => {
             FileService.resetDbFileParam(database, successMessage.modifiedTime, successMessage.version ?? null,
               successMessage.contentHash ?? null);
             this.refreshText = $r('app.string.refreshing_message');

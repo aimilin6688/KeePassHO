@@ -1,6 +1,6 @@
 import { ErrorEvent } from '@kit.ArkTS';
 import { CommonUtils, ResourceManager, StringUtils } from '../../common/utils';
-import { LoadingDialog, LoadingState } from '../../components/loading/LoadingDialogUtils';
+import { LoadingDialog } from '../../components/loading/LoadingDialogUtils';
 import { LoadMessage, ProgressMessage, SuccessMessage } from '../WorkerParam';
 import { KdbxLoadServiceCallback } from '../../services/kdbx/KdbxLoadService';
 
@@ -93,12 +93,7 @@ export class ToastLoadDatabaseCallback implements KdbxLoadServiceCallback {
   private hideProgress(): void {
     if (this.progressVisible) {
       this.progressVisible = false;
-      LoadingDialog.hide(LoadingState.LINEAR_PROGRESS).catch(() => {
-        // 关闭失败兜底：延迟重试（对齐 hideLoading 的失败重试语义）
-        setTimeout(() => {
-          LoadingDialog.hide(LoadingState.LINEAR_PROGRESS).catch(() => { });
-        }, 100);
-      });
+      LoadingDialog.hideLinearProgress();
     }
   }
 
@@ -106,8 +101,8 @@ export class ToastLoadDatabaseCallback implements KdbxLoadServiceCallback {
    * 关闭全部加载 HUD（线性进度 + 阶段加载弹框）
    */
   private hideAllDialogs(): void {
-    this.hideProgress();
-    LoadingDialog.hideLoading();
+    this.progressVisible = false;
+    LoadingDialog.hideLoadingAndProgress();
   }
 
   static wrap(callback?: KdbxLoadServiceCallback): KdbxLoadServiceCallback {

@@ -1010,7 +1010,17 @@ export struct Password {
     this.putFileToRecentFile(successMessage);
     // OTP 解锁成功：Counter 写回辅助文件（失败仅告警，见 writeBackOtpCounter）
     this.writeBackOtpCounter();
-    this.setFileParam(successMessage).then(() => {
+    // m0 容器还原（setFileParam → successMessageToKdbx）在主线程执行，大库可达数秒；
+    // 成功消息到达时 ToastLoadDatabaseCallback 已关闭阶段 HUD，这里重新打开"正在打开数据库"。
+    // 必须等 HUD 上屏后再进入还原：流式解析以微任务连续执行会饿死计时器/渲染队列，
+    // 直接紧跟重负载实测 HUD 首帧迟到 ~1.45s（日志空窗 08.905→10.355）。
+    // 还原期间解析器周期让出事件循环并回调进度，原地刷新 HUD 百分比（用户可见实时进展）
+    const openingText: string = ResourceManager.getString($r('app.string.opening_database'));
+    LoadingDialog.showLoadingRendered(openingText)
+      .then(() => this.setFileParam(successMessage, (percent: number) => {
+        LoadingDialog.updateLoading(`${openingText} ${percent}%`);
+      }))
+      .then(() => {
       // 子库管理页「选择文件」回环：把刚解锁的库登记为发起页指定父库的子库，
       // 生成 AutoOpen 条目并恢复父库为当前库（随后静默保存父库）
       if (this.openAddMode && this.addChildParentIocKey.length > 0) {
@@ -1150,10 +1160,11 @@ export struct Password {
   /**
    * 设置数据库文件信息
    * @param successMessage successMessage
+   * @param onProgress v3 流式还原进度回调（可选，HUD 实时百分比）
    * @returns Promise<void>
    * @throws Error
    */
-  private setFileParam(successMessage: SuccessMessage): Promise<void> {
+  private setFileParam(successMessage: SuccessMessage, onProgress?: (percent: number) => void): Promise<void> {
     let date = new Date().getTime();
     // 派生 secret / 挑战应答随凭证参数传入：容器还原（m0Path）重建凭证依赖（缺省时策略抛错，
     // 大库 Worker 加载路径在最后一步失败）；secret 仅存内存 DbFileParam，不持久化
@@ -1163,7 +1174,7 @@ export struct Password {
       keyLocation: this.keyLocation,
       otpSecretHex: this.otpSecretHex,
       challengeResponseHex: this.challengeResponseHex
-    } as CredentialsParam).then((kdbx: Kdbx) => {
+    } as CredentialsParam, undefined, onProgress).then((kdbx: Kdbx) => {
       hilog.info(DOMAIN, TAG, 'Array buffer to kdbx time: %{public}d ms', new Date().getTime() - date);
       // 设置数据库文件信息
       FileService.setDbFileParam({

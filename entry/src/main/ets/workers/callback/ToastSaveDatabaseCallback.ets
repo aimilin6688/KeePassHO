@@ -1,5 +1,5 @@
 import { CommonUtils, StringUtils } from '../../common/utils';
-import { LoadingDialog, LoadingState } from '../../components/loading/LoadingDialogUtils';
+import { LoadingDialog } from '../../components/loading/LoadingDialogUtils';
 import { ProgressMessage, SuccessMessage } from '../WorkerParam';
 import { SaveDatabaseCallback } from './SaveDatabaseCallback';
 
@@ -19,8 +19,7 @@ export class ToastSaveDatabaseCallback implements SaveDatabaseCallback {
   }
 
   onSuccess(message: SuccessMessage): void {
-    this.hideProgress();
-    LoadingDialog.hideLoading();
+    this.hideAllDialogs();
     CommonUtils.showToast($r("app.string.save_success"));
     if (this.call && this.call.onSuccess) {
       this.call.onSuccess(message);
@@ -28,8 +27,7 @@ export class ToastSaveDatabaseCallback implements SaveDatabaseCallback {
   }
 
   onError(message: string): void {
-    this.hideProgress();
-    LoadingDialog.hideLoading();
+    this.hideAllDialogs();
     CommonUtils.showToast(message);
     if (this.call && this.call.onError) {
       this.call.onError(message);
@@ -75,13 +73,16 @@ export class ToastSaveDatabaseCallback implements SaveDatabaseCallback {
   private hideProgress(): void {
     if (this.progressVisible) {
       this.progressVisible = false;
-      LoadingDialog.hide(LoadingState.LINEAR_PROGRESS).catch(() => {
-        // 关闭失败兜底：延迟重试（对齐 hideLoading 的失败重试语义）
-        setTimeout(() => {
-          LoadingDialog.hide(LoadingState.LINEAR_PROGRESS).catch(() => {});
-        }, 100);
-      });
+      LoadingDialog.hideLinearProgress();
     }
+  }
+
+  /**
+   * 关闭全部加载 HUD（线性进度 + 阶段加载弹框）
+   */
+  private hideAllDialogs(): void {
+    this.progressVisible = false;
+    LoadingDialog.hideLoadingAndProgress();
   }
 
   static wrap(callback?: SaveDatabaseCallback): SaveDatabaseCallback {

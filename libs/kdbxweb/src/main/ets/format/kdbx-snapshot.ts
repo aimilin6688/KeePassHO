@@ -19,7 +19,7 @@ import {
     stringToBytes
 } from '../utils/byte-utils';
 import * as XmlUtils from '../utils/xml-utils';
-import { MemoryChunkReader, KdbxStreamingXmlLoader, SequentialByteReader, SequentialReaderChunkReader } from '../utils/xml-pull-parser';
+import { MemoryChunkReader, KdbxStreamingXmlLoader, SequentialByteReader, SequentialReaderChunkReader, XmlParseProgress } from '../utils/xml-pull-parser';
 
 const SNAPSHOT_MAGIC_0 = 0x4b; // 'K'
 const SNAPSHOT_MAGIC_1 = 0x50; // 'P'
@@ -366,7 +366,12 @@ export class KdbxSnapshot {
     static loadFromReader(
         reader: SequentialByteReader,
         credentials: KdbxCredentials,
-        options?: { maxDecompressedBytes?: number; attachmentStore?: AttachmentStore }
+        options?: {
+            maxDecompressedBytes?: number;
+            attachmentStore?: AttachmentStore;
+            /** XML 解析进度上报（宿主刷新 HUD；传入后解析器周期让出事件循环） */
+            onXmlProgress?: (percent: number) => void;
+        }
     ): Promise<Kdbx> {
         if (!(credentials instanceof KdbxCredentials)) {
             return Promise.reject(new KdbxError(ErrorCodes.InvalidArg, 'credentials'));
@@ -422,7 +427,15 @@ export class KdbxSnapshot {
                             );
                             kdbx.binaries.importPool(pool);
                             const chunkReader = new SequentialReaderChunkReader(reader, xmlLength);
-                            return KdbxStreamingXmlLoader.load(kdbx, ctx, chunkReader).then(() => {
+                            const progress: XmlParseProgress | undefined =
+                                options?.onXmlProgress === undefined
+                                    ? undefined
+                                    : {
+                                        onProgress: options.onXmlProgress,
+                                        totalBytes: xmlLength,
+                                        intervalMs: 150
+                                    };
+                            return KdbxStreamingXmlLoader.load(kdbx, ctx, chunkReader, progress).then(() => {
                                 kdbx.xml = undefined;
                                 console.info(
                                     'v3 restore total: ' + (Date.now() - started) +

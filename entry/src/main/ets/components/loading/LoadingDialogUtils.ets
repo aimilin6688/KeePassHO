@@ -48,6 +48,19 @@ export class LoadingDialogUtils {
     })
   }
 
+  /**
+   * 显示加载 HUD 并等待其完成首帧渲染（供其后紧跟主线程重负载的场景）：
+   * showLoading 内部有 100ms 防闪烁延时，且弹框打开 + 渲染需要事件循环让出；
+   * 若显示后立即进入同步/微任务连续的重负载（如 m0 流式还原、KPSN 序列化），
+   * 计时器/渲染队列被饿死，HUD 首帧实测被推迟 1.4s+（期间无任何提示）
+   */
+  async showLoadingRendered(value: ResourceStr | LoadingSettings = ''): Promise<void> {
+    await this.showLoading(value);
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, 200);
+    });
+  }
+
 
   /**
    * 显示 success hud
@@ -119,6 +132,35 @@ export class LoadingDialogUtils {
       return this.updateDialog(options)
     } else {
       return await this.showDialog(options)
+    }
+  }
+
+  /**
+   * 关闭线性进度 HUD（未展示时无操作）：
+   * 阶段切换时单独收口，避免各调用方直接操作 LoadingState
+   */
+  hideLinearProgress(): void {
+    this.hide(LoadingState.LINEAR_PROGRESS).catch(() => {
+    });
+  }
+
+  /**
+   * 关闭加载 HUD 与线性进度 HUD（下载/上传/重载流程终态的统一收口）
+   */
+  async hideLoadingAndProgress(): Promise<void> {
+    this.hideLinearProgress();
+    await this.hideLoading();
+  }
+
+  /**
+   * 刷新加载 HUD 文案（未打开时无操作）：
+   * 供长耗时主线程任务（m0 容器还原等）在周期让出点上报进度，
+   * 原地刷新已打开的弹窗，避免重开弹窗闪烁/丢失
+   */
+  updateLoading(value: ResourceStr | LoadingSettings): void {
+    if (PromptActionUtils.existsCustomDialog(LoadingState.LOADING)) {
+      PromptActionUtils.updateCustomDialog<LoadingActionOptions>(
+        new LoadingActionOptions(LoadingState.LOADING, value));
     }
   }
 

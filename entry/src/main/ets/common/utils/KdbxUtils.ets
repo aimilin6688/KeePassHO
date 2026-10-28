@@ -396,9 +396,10 @@ export class KdbxUtils {
    * @param message Worker 成功消息
    * @param credentialsParam 凭据参数
    * @param credentials 凭据
+   * @param onProgress v3 流式还原进度回调（可选，0~100；传入后解析器周期让出事件循环）
    */
   public static async successMessageToKdbx(message: SuccessMessage, credentialsParam: CredentialsParam,
-    credentials?: KdbxCredentials): Promise<Kdbx> {
+    credentials?: KdbxCredentials, onProgress?: (percent: number) => void): Promise<Kdbx> {
     if (message.m0Path) {
       const startTime = Date.now();
       const reader = await SessionFileService.openUnwrapReader(message.m0Path);
@@ -415,7 +416,8 @@ export class KdbxUtils {
           const maxDecompressedBytes: number = await DatabaseLoadGuard.getMaxDecompressedBytes();
           kdbx = await KdbxSnapshot.loadFromReader(reader, creds, {
             maxDecompressedBytes: maxDecompressedBytes,
-            attachmentStore: AttachmentCacheService.getStore()
+            attachmentStore: AttachmentCacheService.getStore(),
+            onXmlProgress: onProgress
           });
         } else {
           // legacy 单封（v1/v2 KPSN 快照 / 合并产物）：整缓冲还原

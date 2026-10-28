@@ -4,9 +4,9 @@ import { promptAction, ShowDialogSuccessResponse } from '@kit.ArkUI';
 import { ByteUtils, CryptoEngine, Kdbx, KdbxCustomIcon, KdbxUuid } from 'kdbxweb';
 import { Constants } from '../../common/constants/Constants';
 import { CacheConstants } from '../../storage';
-import { CommonUtils, KdbxUtils, ResourceManager } from '../../common/utils';
+import { CommonUtils, KdbxUtils, ResourceManager, StringUtils } from '../../common/utils';
 import { FileService } from '../../services/FileService';
-import { LoadingDialog, LoadingState } from '../../components/loading/LoadingDialogUtils';
+import { LoadingDialog } from '../../components/loading/LoadingDialogUtils';
 import { PromptActionUtils } from '../../components/loading/PromptActionUtils';
 import { NfcSaveChallengeBuilder, NfcSaveChallengeOptions } from '../../components/yubikey/NfcSaveChallengeDialog';
 import { YubiKeySlot } from '../otpkey/YubiKeyNfcService';
@@ -439,9 +439,7 @@ export default class KdbxSaveService {
     // 按接口约定先通知调用方冲突已发生（等待上层决定处理策略），再走 AUTO 弹框流程
     callback?.onConflict?.(message);
     // 关闭保存过程的加载弹框与线性进度弹框，避免与冲突弹框叠加
-    LoadingDialog.hideLoading();
-    LoadingDialog.hide(LoadingState.LINEAR_PROGRESS).catch(() => {
-    });
+    LoadingDialog.hideLoadingAndProgress();
     hilog.info(DOMAIN, TAG, 'Save conflict detected, remoteModifiedTime: %{public}d', message.remoteModifiedTime);
     const dialogOptions: promptAction.ShowDialogOptions = {
       title: $r('app.string.save_conflict_title'),
@@ -496,9 +494,43 @@ export default class KdbxSaveService {
     // 强制从远端刷新，忽略仅使用本地缓存的设置
     CacheConstants.setForceRefresh(true);
     const loadParam = LoadDatabase.byDbFileParam(dbFileParam);
+    // 冲突弹框选择"重载"时原保存 HUD 已被 handleConflict 关闭：
+    // 重载全程（下载/解析/主线程还原，大库可达数秒）重新点亮 HUD，阶段文案随 Worker 消息刷新
+    LoadingDialog.showLoading(ResourceManager.getString($r('app.string.reloading_database')));
+    // 线性进度 HUD 是否在展示（与 ToastLoadDatabaseCallback 同款切换守卫：
+    // 首个进度事件关闭阶段加载弹框，阶段消息回切时关闭进度条，防两 HUD 叠加）
+    let progressVisible: boolean = false;
     KdbxLoadService.loadDatabase(loadParam, {
+      onLoadMessage: (message: LoadMessage) => {
+        progressVisible = false;
+        LoadingDialog.hideLinearProgress();
+        LoadingDialog.showLoading(ResourceManager.getMessage(message.message));
+      },
+      onProgressMessage: (message: ProgressMessage) => {
+        // 下载进度：关闭阶段加载弹框，切线性进度 HUD（与 ToastLoadDatabaseCallback 同款组合文案）
+        if (!progressVisible) {
+          LoadingDialog.hideLoading();
+          progressVisible = true;
+        }
+        const stage: string = ResourceManager.getMessage('downloading');
+        const text: string = message.totalBytes > 0
+          ? `${stage} ${StringUtils.formatFileSize(message.transferredBytes)} / ${StringUtils.formatFileSize(message.totalBytes)}`
+          : `${stage} ${message.percent}%`;
+        LoadingDialog.showLinearProgress(text, message.percent);
+      },
       onSuccessMessage: (message: SuccessMessage) => {
-        KdbxUtils.successMessageToKdbx(message, loadParam).then((database: Kdbx) => {
+        LoadingDialog.hideLinearProgress();
+        // 主线程 m0 还原前切"正在打开数据库"并等 HUD 上屏（微任务连续解析会饿死渲染队列）
+        LoadingDialog.showLoadingRendered(ResourceManager.getString($r('app.string.opening_database')))
+          .then(() => {
+            // 还原期间解析器周期让出事件循环并回调进度，原地刷新 HUD 百分比
+            const openingText: string = ResourceManager.getString($r('app.string.opening_database'));
+            return KdbxUtils.successMessageToKdbx(message, loadParam, undefined, (percent: number) => {
+              LoadingDialog.updateLoading(`${openingText} ${percent}%`);
+            });
+          })
+          .then((database: Kdbx) => {
+          LoadingDialog.hideLoading();
           // 就地更新捕获的会话参数（注册表中该库记录持有同一对象引用，多库安全：
           // 回调时当前库可能已切换，不得通过 resetDbFileParam 作用于当前库）
           dbFileParam.database = database;
@@ -519,6 +551,7 @@ export default class KdbxSaveService {
             callback.onSuccess(message);
           }
         }).catch((error: Error) => {
+          LoadingDialog.hideLoading();
           hilog.error(DOMAIN, TAG, 'Reload database error: %{public}s', error?.message);
           if (callback && callback.onError) {
             callback.onError(error.message);
@@ -528,12 +561,19 @@ export default class KdbxSaveService {
         });
       },
       onErrorMessage: (message: LoadMessage) => {
+        LoadingDialog.hideLoadingAndProgress();
         const errorMessage: string = ResourceManager.getMessage(message.message);
         if (callback && callback.onError) {
           callback.onError(errorMessage);
         } else {
           CommonUtils.showToast(errorMessage);
         }
+      },
+      onAllErrors: (err: ErrorEvent) => {
+        LoadingDialog.hideLoadingAndProgress();
+      },
+      onexit: (e: number) => {
+        LoadingDialog.hideLoadingAndProgress();
       }
     });
   }
@@ -565,9 +605,15 @@ export default class KdbxSaveService {
     DatabaseWorkerFactory.attachCachePolicy(req);
 
     try {
+      // 主线程 KPSN 序列化（kdbxToArrayBuffer）是同步重负载，期间渲染管线被阻塞：
+      // 先显示"正在准备保存"并等 HUD 上屏（showLoadingRendered 让出事件循环）再进入序列化，
+      // 序列化结束即关闭（后续 Worker 阶段消息经 ToastSaveDatabaseCallback 重新点亮 HUD）
+      await LoadingDialog.showLoadingRendered(ResourceManager.getString($r('app.string.save_preparing')));
       req.data = await KdbxUtils.kdbxToArrayBuffer(req.data);
+      LoadingDialog.hideLoading();
       KdbxSaveService.saveDatabaseWorker(dbFileParam, req, callback, release);
     } catch (error) {
+      LoadingDialog.hideLoading();
       hilog.error(DOMAIN, TAG, 'Save database serialize error: %{public}s', error?.message);
       if (callback && callback.onError) {
         callback.onError(error?.message ?? 'save failed');
@@ -722,8 +768,19 @@ export default class KdbxSaveService {
     // 避免下次加载按旧尺寸误判"小库"派发主线程（大库解密+解析阻塞 UI）
     KdbxSaveService.refreshSizeCache(dbFileParam.filePath, message.fileSize);
     if (message.isMerge) {
-      // §7.4：合并模型走 M0 会话文件解包裹还原（仅路径跨线程），缺失时回退消息内 data
-      KdbxUtils.successMessageToKdbx(message, dbFileParam).then(kdbx => {
+      // §7.4：合并模型走 M0 会话文件解包裹还原（仅路径跨线程），缺失时回退消息内 data；
+      // 主线程还原大库可达数秒，HUD 切到"正在打开数据库"并等其上屏（流式解析以微任务连续
+      // 执行会饿死渲染队列，不等首帧 HUD 会迟到 1.4s+），还原完成后再经回调报成功
+      LoadingDialog.showLoadingRendered(ResourceManager.getString($r('app.string.opening_database')))
+        .then(() => {
+          // 还原期间解析器周期让出事件循环并回调进度，原地刷新 HUD 百分比
+          const openingText: string = ResourceManager.getString($r('app.string.opening_database'));
+          return KdbxUtils.successMessageToKdbx(message, dbFileParam, undefined, (percent: number) => {
+            LoadingDialog.updateLoading(`${openingText} ${percent}%`);
+          });
+        })
+        .then((kdbx: Kdbx) => {
+        LoadingDialog.hideLoading();
         dbFileParam.database = kdbx;
         EventBus.emit<void>(EventBus.DATABASE_RELOAD);
         if (callback && callback.onSuccess) {
@@ -731,6 +788,7 @@ export default class KdbxSaveService {
         }
         release?.();
       }).catch((error: Error) => {
+        LoadingDialog.hideLoading();
         hilog.error(DOMAIN, TAG, 'Save database error: %{public}s, %{public}s', error?.message, error?.stack);
         if (callback && callback.onError) {
           callback.onError(error.message);

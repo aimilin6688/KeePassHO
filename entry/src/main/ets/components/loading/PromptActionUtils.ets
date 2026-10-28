@@ -29,7 +29,6 @@ export abstract class PromptActionBean {
 interface PromptActionInfo {
   dialogId: string
   componentContent: ComponentContent<object>,
-  dialogController: promptAction.DialogController
   openPromise: Promise<void>
 }
 
@@ -75,9 +74,12 @@ export class PromptActionUtils {
           PromptActionUtils.removeDialogInfo(value.params.dialogId);
         }
       }
-      const dialogController = new promptAction.DialogController();
+      // 注册表通道打开：closeCustomDialog(componentContent) 是与本接口配对的官方关闭通道，可到达实际渲染的弹窗；
+      // controller 通道 (openCustomDialogWithController + DialogController.close) 实测在多次
+      // componentContent.update() 刷新后 close() 静默失效（getState 恒为 APPEARED，无异常、无状态转换、重试无效），
+      // 大库还原 HUD 永久悬挂，故弃用
       // 打开完成 promise 随信息登记：closeCustomDialog 需等待其完成，防 close 先于 open 到达的竞态
-      const openPromise: Promise<void> = uiPromptAction.openCustomDialogWithController(componentContent, dialogController, options).catch((error: Error) => {
+      const openPromise: Promise<void> = uiPromptAction.openCustomDialog(componentContent, options).catch((error: Error) => {
         hilog.error(DOMAIN, TAG, ` openCustomDialog dialogId: ${value.params.dialogId}, error = ${JSON.stringify(error)}`);
         PromptActionUtils.removeDialogInfo(value.params.dialogId);
         return Promise.reject(error);
@@ -85,7 +87,6 @@ export class PromptActionUtils {
       promptActionInfos.push({
         dialogId: value.params.dialogId,
         componentContent: componentContent,
-        dialogController: dialogController,
         openPromise: openPromise
       })
       return openPromise;
@@ -101,7 +102,7 @@ export class PromptActionUtils {
   static async closeCustomDialog(dialogId?: string): Promise<void> {
     try {
       hilog.debug(DOMAIN, TAG, `closeCustomDialog dialogId = ${dialogId}`);
-      const promptAction = CommonUtils.getUiContext().getPromptAction();
+      const uiPromptAction = CommonUtils.getUiContext().getPromptAction();
       let info: PromptActionInfo | undefined = undefined
       if (dialogId) {
         info = getPromptActionInfoByDialogId(dialogId)
@@ -112,18 +113,20 @@ export class PromptActionUtils {
         hilog.debug(DOMAIN, TAG, `closeCustomDialog ${dialogId} is not found`);
         return;
       }
+      // 发起关闭即同步摘除登记：existsCustomDialog/openCustomDialog 守卫立刻一致，
+      // 否则关闭动画期间旧登记仍"存活"，紧跟的新 showLoading 会走 updateDialog
+      // 刷新到正在消失的弹窗上（HUD 永久丢失，实测还原期无任何提示）
+      PromptActionUtils.removeDialogInfo(info.dialogId);
       // 等待打开完成后再关闭：快任务（小文件下载）中 close 可能先于 open 完成到达，
       // 双通道 close 均会失败且异常被上层吞掉，弹窗随后完成打开将永久悬挂
       await info.openPromise.catch(() => {});
-      // 通过控制器关闭弹窗
+      // 注册表通道关闭：与 openCustomDialog 配对，可到达实际渲染的弹窗；
+      // 对"已关闭"弹窗报 103303 属预期幂等，吞掉即可
       try {
-        info.dialogController.close();
+        await uiPromptAction.closeCustomDialog(info.componentContent);
       } catch (error) {
-        hilog.info(DOMAIN, TAG, `closeCustomDialog use dialogController close error, dialogId: ${dialogId}, error = ${JSON.stringify(error)}`);
+        hilog.info(DOMAIN, TAG, `closeCustomDialog skipped, dialogId: ${dialogId}, error = ${JSON.stringify(error)}`);
       }
-
-      // 通过组件内容关闭弹窗
-      return await promptAction.closeCustomDialog(info.componentContent);
     } catch (error) {
       hilog.info(DOMAIN, TAG, `closeCustomDialog dialogId: ${dialogId}, error = ${JSON.stringify(error)}`);
       return Promise.reject(error);
