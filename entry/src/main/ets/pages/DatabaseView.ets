@@ -75,6 +75,43 @@ async function probeRemoteUnchanged(): Promise<boolean> {
   }
 }
 
+/**
+ * DatabaseView 列表数据源（LazyForEach 按需加载）
+ * 页面数据仍保存在 items/filteredItems，refreshList() 时整体替换并通知框架重建可见行
+ */
+class DbViewDataSource implements IDataSource {
+  private listeners: DataChangeListener[] = [];
+  private dataArray: Array<KdbxGroup | KdbxEntry> = [];
+
+  totalCount(): number {
+    return this.dataArray.length;
+  }
+
+  getData(index: number): Object {
+    return this.dataArray[index];
+  }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    if (this.listeners.indexOf(listener) < 0) {
+      this.listeners.push(listener);
+    }
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    const pos = this.listeners.indexOf(listener);
+    if (pos >= 0) {
+      this.listeners.splice(pos, 1);
+    }
+  }
+
+  replaceAll(data: Array<KdbxGroup | KdbxEntry>): void {
+    this.dataArray = data;
+    this.listeners.forEach((listener: DataChangeListener) => {
+      listener.onDataReloaded();
+    });
+  }
+}
+
 @Component
 export struct DatabaseView {
   private navManager: NavigationManager = NavigationManager.getInstance();
@@ -160,6 +197,12 @@ export struct DatabaseView {
     keyboardAvoidMode: KeyboardAvoidMode.NONE
   });
   private listScroller: ListScroller = new ListScroller();
+  // 搜索防抖定时器：连续按键只在停顿后执行一次全库搜索
+  private searchDebounceTimer: number = -1;
+  // LazyForEach 数据源：条目/分组数据经 refreshList() 推入，按可视区按需创建行组件
+  private listSource: DbViewDataSource = new DbViewDataSource();
+  // 列表数据版本号：作为键值后缀，数据刷新时可见行整体重建（行内容直读模型字段，键值不变不会重刷）
+  private listVersion: number = 0;
   private breadcrumbScroller: Scroller = new Scroller();
   private clearHistoryUrlPage: Array<string> = ["Password"];
   private windowClass: window.Window | undefined = undefined; // 窗口实例
@@ -302,6 +345,7 @@ export struct DatabaseView {
     // 移除配置监听器
     this.settingsService.unregisterObserver(this.onSettingChanged);
     this.unBindHoldingHandChange();
+    this.cancelPendingSearch();
     // 取消窗口大小变化监听
     this.unregisterWindowListener();
   }
@@ -1457,8 +1501,10 @@ export struct DatabaseView {
     if (this.currentGroup) {
       this.currentGroup = this.database?.getGroup(this.currentGroup.uuid);
       this.items = [...this.currentGroup?.groups || [], ...this.currentGroup?.entries || []];
+      KdbxUtils.sortBy(this.items, this.sortBy);
+      this.addFavorite();
     }
-    
+
     // 退出选择模式
     this.exitSelectionMode();
   }
@@ -1518,6 +1564,8 @@ export struct DatabaseView {
     if (this.currentGroup) {
       this.currentGroup = db.getGroup(this.currentGroup.uuid);
       this.items = [...this.currentGroup?.groups || [], ...this.currentGroup?.entries || []];
+      KdbxUtils.sortBy(this.items, this.sortBy);
+      this.addFavorite();
     }
 
     // 退出选择模式
@@ -1570,6 +1618,7 @@ export struct DatabaseView {
             if (filteredIndex >= 0) {
               this.filteredItems.splice(filteredIndex, 1);
             }
+            this.refreshList();
 
             this.saveDatabase();
             this.hideMoreMenu();
@@ -1937,6 +1986,7 @@ export struct DatabaseView {
     if (filteredIndex >= 0) {
       this.filteredItems.splice(filteredIndex, 1);
     }
+    this.refreshList();
     this.hideMoreMenu();
     this.saveDatabase();
   }
@@ -1984,6 +2034,8 @@ export struct DatabaseView {
       startIndex = uniqueFavoriteItems.length;
     }
     this.buildIndexerData(startIndex);
+    // 数据装配完成，推入 LazyForEach 数据源重建可见行
+    this.refreshList();
   }
 
   private handleAddGroup(iconId?: number | string, fgColor?: string, bgColor?: string) {
@@ -2115,38 +2167,45 @@ export struct DatabaseView {
   }
 
   /**
+   * 将当前展示列表（搜索态=filteredItems，否则=items）推入 LazyForEach 数据源
+   * 版本号自增使键值变化，确保数据刷新时可见行重建
+   */
+  private refreshList(): void {
+    this.listVersion++;
+    const displayItems = this.isSearching ? this.filteredItems : this.items;
+    this.listSource.replaceAll(displayItems);
+    hilog.debug(DOMAIN, TAG, 'refreshList: %{public}d items, version %{public}d', displayItems.length, this.listVersion);
+  }
+
+  /**
    * 强制组件刷新
    */
   private updateUI() {
     hilog.debug(DOMAIN, TAG, 'Execute updateUI');
     // 保存当前滚动位置
     let savedScrollOffset = this.listScroller.currentOffset()?.yOffset || 0;
-    // 强制刷新UI - 先清空数组，再重新加载
-    this.items = [];
-    // 延迟一帧后重新加载数据，确保UI更新
+    // 重新更新当前分组
+    if (this.currentGroup) {
+      this.currentGroup = this.database?.getGroup(this.currentGroup.uuid);
+    }
+    // 合并分组和条目到一个数组
+    this.items = [...this.currentGroup?.groups || [], ...this.currentGroup?.entries || []];
+    KdbxUtils.sortBy(this.items, this.sortBy);
+    // 如果在搜索状态，更新搜索结果
+    if (this.isSearching && this.searchText.length > 0) {
+      this.performSearch();
+    } else if (this.isSearching) {
+      this.filteredItems = [...this.items];
+      this.refreshList();
+    } else {
+      // 非搜索状态，添加收藏数据（内部触发 refreshList）
+      this.addFavorite();
+    }
+    this.childDbHintBarController.updateHint();
+    // 恢复滚动位置
     setTimeout(() => {
-      // 重新更新当前分组
-      if (this.currentGroup) {
-        this.currentGroup = this.database?.getGroup(this.currentGroup.uuid);
-      }
-      // 合并分组和条目到一个数组
-      this.items = [...this.currentGroup?.groups || [], ...this.currentGroup?.entries || []];
-      KdbxUtils.sortBy(this.items, this.sortBy);
-      // 如果在搜索状态，更新搜索结果
-      if (this.isSearching && this.searchText.length > 0) {
-        this.performSearch();
-      } else if (this.isSearching) {
-        this.filteredItems = [...this.items];
-      } else {
-        // 非搜索状态，添加收藏数据
-        this.addFavorite();
-      }
-      this.childDbHintBarController.updateHint();
-      // 恢复滚动位置
-      setTimeout(() => {
-        this.listScroller.scrollTo({ xOffset: 0, yOffset: savedScrollOffset, animation: { duration: 0 } });
-      }, 50);
-    }, 10);
+      this.listScroller.scrollTo({ xOffset: 0, yOffset: savedScrollOffset, animation: { duration: 0 } });
+    }, 50);
   }
 
   /**
@@ -2156,6 +2215,7 @@ export struct DatabaseView {
     if (!this.searchText || this.searchText.trim() === '') {
       // 如果搜索文本为空，显示所有分组和条目
       this.filteredItems = [...this.items];
+      this.refreshList();
       return;
     }
     if (this.isSearching) {
@@ -2168,7 +2228,33 @@ export struct DatabaseView {
         this.filteredItems.push(...result.filteredGroups, ...result.filteredEntries);
         KdbxUtils.sortBy(this.filteredItems, this.sortBy);
       }
+      this.refreshList();
     }
+  }
+
+  /**
+   * 取消待执行的防抖搜索
+   */
+  private cancelPendingSearch(): void {
+    if (this.searchDebounceTimer !== -1) {
+      clearTimeout(this.searchDebounceTimer);
+      this.searchDebounceTimer = -1;
+    }
+  }
+
+  /**
+   * 防抖搜索：全库搜索+排序+列表重建开销大，连续输入时仅在停顿 delay 毫秒后执行最后一次
+   * @param delay 防抖延迟毫秒数
+   */
+  private scheduleSearch(delay: number): void {
+    this.cancelPendingSearch();
+    this.searchDebounceTimer = setTimeout(() => {
+      this.searchDebounceTimer = -1;
+      const startTime = Date.now();
+      this.performSearch();
+      hilog.debug(DOMAIN, TAG, 'debounced search "%{public}s": %{public}d results in %{public}d ms',
+        this.searchText, this.filteredItems.length, Date.now() - startTime);
+    }, delay);
   }
 
   /**
@@ -2213,6 +2299,7 @@ export struct DatabaseView {
     this.isSearching = true;
     this.searchText = '';
     this.filteredItems = [...this.items];
+    this.refreshList();
     // 获取搜索历史
     this.loadSearchHistory();
     this.showSearchAnimate();
@@ -2235,10 +2322,12 @@ export struct DatabaseView {
    * 取消搜索，退出搜索状态并清空搜索结果
    */
   private cancelSearch() {
+    this.cancelPendingSearch();
     this.isSearching = false;
     this.showSearchAnimate();
     this.searchText = '';
     this.filteredItems = [];
+    this.refreshList();
   }
 
   /**
@@ -2356,9 +2445,16 @@ export struct DatabaseView {
                   .padding({ left: 10, right: 10 })
                   .onChange((value: string) => {
                     this.searchText = value;
-                    this.performSearch();
+                    // 空文本立即恢复全量列表；非空防抖，避免每个按键触发一次全库搜索+排序+列表重建
+                    if (value.trim() === '') {
+                      this.cancelPendingSearch();
+                      this.performSearch();
+                    } else {
+                      this.scheduleSearch(300);
+                    }
                   })
                   .onSubmit((value: string) => {
+                    this.cancelPendingSearch();
                     this.searchText = value;
                     this.performSearch();
                     this.addAndGetSearchHistory();
@@ -2406,7 +2502,7 @@ export struct DatabaseView {
                               this.performSearch();
                             })
                         }
-                      }, (index: number) => `${index}_${Date.now()}`)
+                       }, (searchItem: string) => searchItem)
                     }
                     .padding({
                       left: 10,
@@ -2618,8 +2714,8 @@ export struct DatabaseView {
                   .justifyContent(FlexAlign.Center)
                 }
               } else {
-                // 分组信息显示
-                ForEach(this.isSearching ? this.filteredItems : this.items, (item: KdbxGroup | KdbxEntry, index: number) => {
+                // 分组信息显示（LazyForEach 按需加载：仅创建可视区+cachedCount 数量的行组件）
+                LazyForEach(this.listSource, (item: KdbxGroup | KdbxEntry, index: number) => {
                   if (item instanceof KdbxGroup) {
                     ListItem() {
                       Stack({ alignContent: Alignment.TopEnd }) {
@@ -2819,7 +2915,7 @@ export struct DatabaseView {
                     })
                   }
 
-                }, (item: KdbxGroup | KdbxEntry, index: number) => `${index}-${Date.now()}`)
+                }, (item: KdbxGroup | KdbxEntry) => `${item.uuid.id}_${this.listVersion}`)
               }
               ListItem() {
                 Row()
@@ -2838,6 +2934,7 @@ export struct DatabaseView {
               bottom: 0
             })
             .scrollBar(BarState.Auto)
+            .cachedCount(5)
             .clipContent(ContentClipMode.SAFE_AREA)
           }
           .backgroundColor($r("app.color.bg_primary"))

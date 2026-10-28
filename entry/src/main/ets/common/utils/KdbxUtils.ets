@@ -441,19 +441,31 @@ export class KdbxUtils {
   public static sortBy(items: Array<KdbxGroup | KdbxEntry>, sortMode: SortMode) {
     // 根据排序方式进行排序
     switch (sortMode) {
-      case SortMode.NAME:
+      case SortMode.NAME: {
         // 按名称排序（置顶优先，同是置顶的按修改时间排序）
+        // 拼音转换结果缓存：比较器执行 O(n log n) 次，逐条 pinyin4js 转换在大列表下是主线程热点
+        const pinyinCache = new Map<KdbxGroup | KdbxEntry, string>();
         items.sort((a, b) => {
           const pinnedResult = KdbxUtils.comparePinnedAndTime(a, b);
           if (pinnedResult !== 0) {
             return pinnedResult;
           }
-          // 获取名称
-          const nameA = a instanceof KdbxGroup ? (a.name ?? '') : KdbxUtils.getFieldValueString(a.fields, KdbxUtils.FIELD_TITLE);
-          const nameB = b instanceof KdbxGroup ? (b.name ?? '') : KdbxUtils.getFieldValueString(b.fields, KdbxUtils.FIELD_TITLE);
-          return StringUtils.getPinyin(nameA).localeCompare(StringUtils.getPinyin(nameB));
+          let pinyinA = pinyinCache.get(a);
+          if (pinyinA === undefined) {
+            const nameA = a instanceof KdbxGroup ? (a.name ?? '') : KdbxUtils.getFieldValueString(a.fields, KdbxUtils.FIELD_TITLE);
+            pinyinA = StringUtils.getPinyin(nameA);
+            pinyinCache.set(a, pinyinA);
+          }
+          let pinyinB = pinyinCache.get(b);
+          if (pinyinB === undefined) {
+            const nameB = b instanceof KdbxGroup ? (b.name ?? '') : KdbxUtils.getFieldValueString(b.fields, KdbxUtils.FIELD_TITLE);
+            pinyinB = StringUtils.getPinyin(nameB);
+            pinyinCache.set(b, pinyinB);
+          }
+          return pinyinA.localeCompare(pinyinB);
         });
         break;
+      }
       case SortMode.MODIFIED:
         // 按修改日期排序（置顶优先，同是置顶的按修改时间排序）
         items.sort((a, b) => {
