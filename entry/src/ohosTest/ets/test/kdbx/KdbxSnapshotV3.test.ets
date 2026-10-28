@@ -125,7 +125,7 @@ async function buildV3ContainerBytes(dbPath: string, t1Path: string, t2Path: str
  * - 错误密码原样抛 InvalidKey（不误判为格式不支持）
  * - loadFromReader CP2' 解压上限拒绝
  * - SFW1 流式会话包裹：跨块往返 / 篡改拒绝 / legacy 单封识别
- * - Worker 全链路：ChaCha20 走 v3 直传（会话文件消费后删除）；AES 回退全模型 KPSN
+ * - Worker 全链路：ChaCha20/AES 走 v3 直传（会话文件消费后删除）
  */
 export default function KdbxSnapshotV3Test() {
   describe('KdbxSnapshotV3Test', () => {
@@ -206,6 +206,30 @@ export default function KdbxSnapshotV3Test() {
           expect(restoredBytes.length).assertEqual(directBytes.length);
           expect(concatBytes([restoredBytes]).toString()).assertEqual(concatBytes([directBytes]).toString());
         }
+      } finally {
+        try { fs.unlinkSync(t1); } catch { /* ignore */ }
+        try { fs.unlinkSync(t2); } catch { /* ignore */ }
+        try { fs.unlinkSync(t1 + '.d'); } catch { /* ignore */ }
+        try { fs.unlinkSync(t2 + '.d'); } catch { /* ignore */ }
+      }
+    });
+
+    it('v3 container roundtrip (AES) restores model equal to direct load', 0, async () => {
+      const t1 = testDir + '/v3aes-t1.tmp';
+      const t2 = testDir + '/v3aes-t2.tmp';
+      try {
+        const containerBytes = await buildV3ContainerBytes(aesDbPath, t1, t2);
+        expect(containerBytes.length > 0).assertTrue();
+
+        const credentials = new KdbxCredentials(ProtectedValue.fromString(KdbxModeTestHelper.DB_PASSWORD));
+        const restored = await KdbxSnapshot.loadFromReader(new MemorySequentialReader(containerBytes), credentials);
+        const direct = await Kdbx.loadFromFile(aesDbPath, credentials, { t1Path: t1 + '.d', t2Path: t2 + '.d' });
+
+        const restoredTitles = KdbxModeTestHelper.collectEntryTitles(restored);
+        const directTitles = KdbxModeTestHelper.collectEntryTitles(direct);
+        expect(restoredTitles.length).assertEqual(directTitles.length);
+        expect(restoredTitles.includes('aes-entry')).assertTrue();
+        expect(directTitles.includes('aes-entry')).assertTrue();
       } finally {
         try { fs.unlinkSync(t1); } catch { /* ignore */ }
         try { fs.unlinkSync(t2); } catch { /* ignore */ }
@@ -371,7 +395,7 @@ export default function KdbxSnapshotV3Test() {
       KdbxLoadService.stopWorker();
     });
 
-    it('worker falls back to model path (KPSN) for AES database', 0, async () => {
+    it('worker loads AES database via v3 direct container', 0, async () => {
       LoadDispatchCache.clear();
       KdbxLoadService.stopWorker();
       KdbxModeTestHelper.forceWorkerDispatch(aesDbPath);
@@ -385,8 +409,14 @@ export default function KdbxSnapshotV3Test() {
           KdbxLoadService.loadDatabase(loadParam, callback);
         }), TEST_TIMEOUT_MS);
       expect(message.type).assertEqual(MessageType.SUCCESS);
+      // AES 走 v3 直传：m0Path 必须存在（模型 KPSN 路径不产生 m0Path）
+      expect(message.m0Path !== undefined && message.m0Path.length > 0).assertTrue();
       const restored: Kdbx = await KdbxUtils.successMessageToKdbx(message, loadParam);
       expect(KdbxModeTestHelper.collectEntryTitles(restored).includes('aes-entry')).assertTrue();
+      // 消费后会话文件已删除
+      if (message.m0Path) {
+        expect(fs.accessSync(message.m0Path, fs.AccessModeType.EXIST)).assertFalse();
+      }
       KdbxLoadService.stopWorker();
     });
   });

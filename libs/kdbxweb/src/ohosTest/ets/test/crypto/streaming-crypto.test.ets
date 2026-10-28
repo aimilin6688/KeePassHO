@@ -115,8 +115,9 @@ export default function StreamingCryptoTest() {
                     return writeFile(encPath, enc).then(() => {
                         return fs.open(encPath, fs.OpenMode.READ_ONLY).then((file) => {
                             const outPath = testDir + '/dec-multi.bin';
-                            const decryptBlock = (data: Uint8Array): void => {
+                            const decryptBlock = (data: Uint8Array): Promise<void> => {
                                 // 无加密：纯 HMAC 验证 + 直写
+                                return Promise.resolve();
                             };
                             return HmacBlockTransform.decryptFromFile(
                                 file.fd, outPath, key, decryptBlock
@@ -145,7 +146,9 @@ export default function StreamingCryptoTest() {
                     return writeFile(encPath, enc).then(() => {
                         return fs.open(encPath, fs.OpenMode.READ_ONLY).then((file) => {
                             const outPath = testDir + '/dec-small.bin';
-                            const decryptBlock = (data: Uint8Array): void => {};
+                            const decryptBlock = (data: Uint8Array): Promise<void> => {
+                                return Promise.resolve();
+                            };
                             return HmacBlockTransform.decryptFromFile(
                                 file.fd, outPath, key, decryptBlock
                             ).then(() => {
@@ -210,12 +213,13 @@ export default function StreamingCryptoTest() {
                 return fs.open(encPath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC)
                     .then((encFile) => {
                         const noop = (data: Uint8Array): void => {};
+                        const noopAsync = (data: Uint8Array): Promise<void> => Promise.resolve();
                         return HmacBlockTransform.encryptFromFile(inPath, encFile.fd, key, noop)
                             .then(() => {
                                 return fs.close(encFile.fd).then(() => {
                                     return fs.open(encPath, fs.OpenMode.READ_ONLY).then((readFile1) => {
                                         return HmacBlockTransform.decryptFromFile(
-                                            readFile1.fd, decPath, key, noop
+                                            readFile1.fd, decPath, key, noopAsync
                                         ).then(() => {
                                             return fs.close(readFile1.fd).then(() => {
                                                 return readFile(decPath).then((decBuf) => {
@@ -244,8 +248,8 @@ export default function StreamingCryptoTest() {
                 return writeFile(encPath, tampered.buffer as ArrayBuffer).then(() => {
                     return fs.open(encPath, fs.OpenMode.READ_ONLY).then((file) => {
                         const outPath = testDir + '/tampered-out.bin';
-                        const noop = (data: Uint8Array): void => {};
-                        return HmacBlockTransform.decryptFromFile(file.fd, outPath, key, noop)
+                        const noopAsync = (data: Uint8Array): Promise<void> => Promise.resolve();
+                        return HmacBlockTransform.decryptFromFile(file.fd, outPath, key, noopAsync)
                             .then(() => {
                                 return fs.close(file.fd).then(() => {
                                     throw new Error('should have thrown FileCorrupt');

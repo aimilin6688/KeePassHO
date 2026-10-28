@@ -121,14 +121,15 @@ export function encrypt(data: ArrayBuffer, key: ArrayBuffer): Promise<ArrayBuffe
 
 /**
  * 流式文件版解密：从已定位到加密数据起始处的 fileFd 逐块读 → HMAC 验证 →
- * 调用方提供的 decryptBlock 就地解密 → 写到 outPath。
+ * 调用方提供的 decryptBlock 就地解密（可同步或返回 Promise，AES 原生解密为异步）→
+ * 等待完成后写到 outPath（逐块串行，保证 CBC 跨块链式与写入顺序）。
  * 不累积整缓冲到内存，窗口 = 1 个块（1MB）+ 包裹缓冲（修 P5）
  */
 export function decryptFromFile(
     fileFd: number,
     outPath: string,
     hmacKey: ArrayBuffer,
-    decryptBlock: (data: Uint8Array) => void
+    decryptBlock: (data: Uint8Array) => Promise<void>
 ): Promise<void> {
     let outFile: fs.File | null = null;
     let blockIndex = 0;
@@ -157,14 +158,15 @@ export function decryptFromFile(
                         if (!arrayBufferEquals(calcHash, hmacBuf)) {
                             throw new KdbxError(ErrorCodes.FileCorrupt, 'invalid hash block');
                         }
-                        decryptBlock(new Uint8Array(blockData));
-                        const writeTarget = outFile;
-                        if (!writeTarget) {
-                            throw new KdbxError(ErrorCodes.InvalidState, 'output file not open');
-                        }
-                        return fs.write(writeTarget.fd, blockData).then(() => {
-                            blockIndex++;
-                            return readNextBlock();
+                        return decryptBlock(new Uint8Array(blockData)).then(() => {
+                            const writeTarget = outFile;
+                            if (!writeTarget) {
+                                throw new KdbxError(ErrorCodes.InvalidState, 'output file not open');
+                            }
+                            return fs.write(writeTarget.fd, blockData).then(() => {
+                                blockIndex++;
+                                return readNextBlock();
+                            });
                         });
                     });
                 });

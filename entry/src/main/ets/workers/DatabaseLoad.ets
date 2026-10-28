@@ -62,7 +62,7 @@ export class DatabaseLoad {
       hilog.info(DOMAIN, TAG, 'load stage download: %{public}d ms, bytes=%{public}d',
         Date.now() - tDownload, fileInfo.size ?? 0);
       this.postMessage('validating', callback?.onLoadMessage);
-      // 流式解密 T0→T1 → 流式解压 T1→T2 → parse（ChaCha20 v4 流式，AES-CBC/v3 退化整缓冲）
+      // 流式解密 T0→T1 → 流式解压 T1→T2 → parse（v4 ChaCha20/AES-CBC 流式，v3 退化整缓冲）
       const maxDecompressedBytes: number = await DatabaseLoadGuard.getMaxDecompressedBytes();
       // S4 附件磁盘化：大附件池转入加密缓存，内存仅保留哈希引用（store 不可用时纯内存模式）
       const attachmentStore = AttachmentCacheService.getStore();
@@ -70,7 +70,7 @@ export class DatabaseLoad {
 
       // M0 v3 直传快路径（仅 Worker 运输模式启用）：解密解压后不建模型，
       // 原始 XML + 头部 + 池引用直传容器（SFW1 流式包裹），主线程只解析一次。
-      // 非 v4+ChaCha20 抛 Unsupported → 回退全模型 KPSN 路径；其余错误原样上抛
+      // 非 v4+ChaCha20/AES 抛 Unsupported → 回退全模型 KPSN 路径；其余错误原样上抛
       if (this.useContainerTransport()) {
         const wrapWriter: SessionWrapWriter = await SessionFileService.openWrapStream('m0_load_');
         try {

@@ -51,6 +51,29 @@ export interface SaveOptions {
     kdfSalt?: ArrayBuffer;
 }
 
+/** computeKeysV4 产物：v4 数据密钥对（cipher 加解密 / HMAC 块验证） */
+interface KeysV4 {
+    cipherKey: ArrayBuffer;
+    hmacKey: ArrayBuffer;
+}
+
+/** 容器快路径头部门控产物：v4 header 已读入，cipher/IV 已通过快路径门控 */
+interface ContainerHeaderInfo {
+    stm: BinaryStream;
+    cipherStr: string;
+    iv: ArrayBuffer;
+}
+
+/** cipher 相关逐块流式解密器（createStreamDecryptor 产物） */
+interface StreamDecryptor {
+    /** 逐块就地解密（1MB 窗口） */
+    decryptBlock(data: Uint8Array): Promise<void>;
+    /** 解密前必须完成的准备（AES importKey） */
+    preStream: Promise<void>;
+    /** AES（NoPadding 解密）产出保留 PKCS#7 填充，解密完成后需剥离 */
+    aesPadded: boolean;
+}
+
 export class KdbxFormat {
     /** S5：inner Binary 字段超过该值时流式落盘附件缓存，不整读入内存 */
     private static readonly LARGE_BINARY_STREAM_THRESHOLD = 4 * 1024 * 1024;
@@ -152,73 +175,198 @@ export class KdbxFormat {
         });
     }
 
-    private loadToContainerFileInner(
+    /**
+     * M0 v3 直传快路径核心管线（仅 Worker 运输模式调用）：
+     * v4/cipher/IV 门控（前置于 Argon2）→ header SHA/HMAC 校验 → Argon2 派生密钥 →
+     * 逐块流式解密 T1 → AES 剥离 PKCS#7 填充 → 流式解压 → v3 容器分块写出。
+     * 门控与解压失败抛 Unsupported（调用方回退全模型路径）；密码错误抛 InvalidKey。
+     */
+    private async loadToContainerFileInner(
         fileFd: number,
         t1Path: string,
         t2Path: string,
         containerWriter: ContainerChunkWriter
     ): Promise<void> {
-        // 预读 header（与 loadFromFileInner 同源）
+        const header = await this.readContainerHeader(fileFd);
+        await this.verifyContainerHeaderSha(header.stm);
+        const keys = await this.computeKeysV4();
+        await this.verifyContainerHeaderHmac(header.stm, keys.hmacKey);
+        const decryptor = KdbxFormat.createStreamDecryptor(header.cipherStr, header.iv, keys);
+        await KdbxFormat.decryptPayloadToT1(fileFd, t1Path, keys, header.stm.pos, decryptor);
+        await this.inflateAndWriteContainer(t1Path, t2Path, containerWriter);
+    }
+
+    /**
+     * 预读并校验 v4 header。cipher 门控前置于 Argon2：不受支持的算法直接回退，
+     * 避免先算一次 Argon2 再回退的双重开销。
+     * v4+ChaCha20 与 v4+AES 均可直传（本应用 KdbxHeader.create 默认 AES）
+     */
+    private async readContainerHeader(fileFd: number): Promise<ContainerHeaderInfo> {
         const headerBuf = new ArrayBuffer(256 * 1024);
-        return fs.read(fileFd, headerBuf).then((totalRead) => {
-            const stm = new BinaryStream(headerBuf.slice(0, totalRead));
-            this.kdbx.header = KdbxHeader.read(stm, this.ctx);
-            if (this.kdbx.header.versionMajor !== 4) {
-                throw new KdbxError(ErrorCodes.Unsupported, 'container fast-path requires kdbx v4');
-            }
-            return this.getHeaderHash(stm).then((headerSha) => {
-                const expectedHeaderSha = stm.readBytes(headerSha.byteLength);
-                if (!arrayBufferEquals(expectedHeaderSha, headerSha)) {
-                    throw new KdbxError(ErrorCodes.FileCorrupt, 'header hash mismatch');
+        const totalRead = await fs.read(fileFd, headerBuf);
+        const stm = new BinaryStream(headerBuf.slice(0, totalRead));
+        this.kdbx.header = KdbxHeader.read(stm, this.ctx);
+        if (this.kdbx.header.versionMajor !== 4) {
+            throw new KdbxError(ErrorCodes.Unsupported, 'container fast-path requires kdbx v4');
+        }
+        const cipherId = this.kdbx.header.dataCipherUuid;
+        const cipherStr = cipherId ? cipherId.toString() : '';
+        if (cipherStr !== CipherId.ChaCha20 && cipherStr !== CipherId.Aes) {
+            throw new KdbxError(
+                ErrorCodes.Unsupported,
+                `container fast-path unsupported cipher: ${cipherStr}`
+            );
+        }
+        const iv = this.kdbx.header.encryptionIV;
+        if (!iv) {
+            throw new KdbxError(ErrorCodes.FileCorrupt, 'no encryption IV');
+        }
+        return { stm: stm, cipherStr: cipherStr, iv: iv };
+    }
+
+    /** SHA-256 校验 header 区完整性（与模型路径 loadV4FromFile 同规则） */
+    private async verifyContainerHeaderSha(stm: BinaryStream): Promise<void> {
+        const headerSha = await this.getHeaderHash(stm);
+        const expected = stm.readBytes(headerSha.byteLength);
+        if (!arrayBufferEquals(expected, headerSha)) {
+            throw new KdbxError(ErrorCodes.FileCorrupt, 'header hash mismatch');
+        }
+    }
+
+    /** HMAC 校验 header：密码错误在此抛 InvalidKey（不误判为格式不支持） */
+    private async verifyContainerHeaderHmac(stm: BinaryStream, hmacKey: ArrayBuffer): Promise<void> {
+        const headerHmac = await this.getHeaderHmac(stm, hmacKey);
+        const expected = stm.readBytes(headerHmac.byteLength);
+        if (!arrayBufferEquals(expected, headerHmac)) {
+            throw new KdbxError(ErrorCodes.InvalidKey);
+        }
+    }
+
+    /**
+     * 构造 cipher 相关的逐块解密器：
+     * - ChaCha20：同步流式异或（xorInPlace）
+     * - AES-CBC：原生异步解密 + 跨块 CBC 链式（每块 IV = 上一块密文末 16 字节，NoPadding），
+     *   需先 importKey（preStream）；解密产出保留 PKCS#7 填充（aesPadded）
+     */
+    private static createStreamDecryptor(
+        cipherStr: string,
+        iv: ArrayBuffer,
+        keys: KeysV4
+    ): StreamDecryptor {
+        if (cipherStr === CipherId.Aes) {
+            const aesCbc = CryptoEngine.createAesCbc();
+            let chainIv = iv;
+            const decryptBlock = (data: Uint8Array): Promise<void> => {
+                const len = data.byteLength;
+                if (len === 0 || len % 16 !== 0) {
+                    return Promise.reject(new KdbxError(
+                        ErrorCodes.Unsupported,
+                        `container fast-path aes block not 16-aligned: ${len}`
+                    ));
                 }
-                return this.computeKeysV4().then((keys) => {
-                    return this.getHeaderHmac(stm, keys.hmacKey).then((headerHmac) => {
-                        const expectedHeaderHmac = stm.readBytes(headerHmac.byteLength);
-                        if (!arrayBufferEquals(expectedHeaderHmac, headerHmac)) {
-                            throw new KdbxError(ErrorCodes.InvalidKey);
-                        }
-                        const dataOffset = stm.pos;
-                        const cipherId = this.kdbx.header.dataCipherUuid;
-                        if (!cipherId || cipherId.toString() !== CipherId.ChaCha20) {
-                            throw new KdbxError(
-                                ErrorCodes.Unsupported,
-                                'container fast-path requires ChaCha20'
-                            );
-                        }
-                        const iv = this.kdbx.header.encryptionIV;
-                        if (!iv) {
-                            throw new KdbxError(ErrorCodes.FileCorrupt, 'no encryption IV');
-                        }
-                        const chaCha = new ChaCha20(new Uint8Array(keys.cipherKey), new Uint8Array(iv));
-                        const decryptBlock = (data: Uint8Array): void => {
-                            chaCha.xorInPlace(data);
-                        };
-                        fs.lseek(fileFd, dataOffset, 0 /* SEEK_SET */);
-                        return HmacBlockTransform.decryptFromFile(
-                            fileFd, t1Path, keys.hmacKey, decryptBlock
-                        ).then(() => {
-                            zeroBuffer(keys.hmacKey);
-                            zeroBuffer(keys.cipherKey);
-                            // 解压阶段：守卫拒绝直接抛；非守卫失败映射 Unsupported（调用方回退全模型路径）
-                            return this.prepareInnerFileStreaming(t1Path, t2Path).then(
-                                (innerPath) => this.writeContainerFromInnerFile(innerPath, containerWriter),
-                                (e) => {
-                                    if (e instanceof KdbxError &&
-                                        (e.code === ErrorCodes.DecompressedTooLarge ||
-                                            e.code === ErrorCodes.NotEnoughDisk)) {
-                                        throw e;
-                                    }
-                                    throw new KdbxError(
-                                        ErrorCodes.Unsupported,
-                                        `container fast-path inflate failed: ${e}`
-                                    );
-                                }
-                            );
-                        });
-                    });
+                const nextIv = arrayToBuffer(data.slice(len - 16));
+                return aesCbc.decrypt(data.buffer, chainIv).then((plain) => {
+                    data.set(new Uint8Array(plain));
+                    chainIv = nextIv;
                 });
-            });
-        });
+            };
+            return {
+                decryptBlock: decryptBlock,
+                preStream: aesCbc.importKey(keys.cipherKey),
+                aesPadded: true
+            };
+        }
+        const chaCha = new ChaCha20(new Uint8Array(keys.cipherKey), new Uint8Array(iv));
+        const decryptBlock = (data: Uint8Array): Promise<void> => {
+            chaCha.xorInPlace(data);
+            return Promise.resolve();
+        };
+        return {
+            decryptBlock: decryptBlock,
+            preStream: Promise.resolve(),
+            aesPadded: false
+        };
+    }
+
+    /** 从 dataOffset 起 HmacBlock 流式解密到 T1（1MB 窗口）→ 密钥清零 → AES 剥离尾部填充 */
+    private static async decryptPayloadToT1(
+        fileFd: number,
+        t1Path: string,
+        keys: KeysV4,
+        dataOffset: number,
+        decryptor: StreamDecryptor
+    ): Promise<void> {
+        fs.lseek(fileFd, dataOffset, 0 /* SEEK_SET */);
+        await decryptor.preStream;
+        await HmacBlockTransform.decryptFromFile(
+            fileFd, t1Path, keys.hmacKey, decryptor.decryptBlock
+        );
+        zeroBuffer(keys.hmacKey);
+        zeroBuffer(keys.cipherKey);
+        if (decryptor.aesPadded) {
+            await KdbxFormat.stripPkcs7Padding(t1Path);
+        }
+    }
+
+    /**
+     * 流式解压 T1→T2（GZip）→ inner header/附件池 → v3 容器分块写出。
+     * 解压守卫拒绝（DecompressedTooLarge/NotEnoughDisk）直接抛；
+     * 其余解压失败映射 Unsupported（调用方回退全模型路径，保留旧行为可恢复性）
+     */
+    private async inflateAndWriteContainer(
+        t1Path: string,
+        t2Path: string,
+        containerWriter: ContainerChunkWriter
+    ): Promise<void> {
+        let innerPath: string;
+        try {
+            innerPath = await this.prepareInnerFileStreaming(t1Path, t2Path);
+        } catch (e) {
+            if (e instanceof KdbxError &&
+                (e.code === ErrorCodes.DecompressedTooLarge ||
+                    e.code === ErrorCodes.NotEnoughDisk)) {
+                throw e;
+            }
+            throw new KdbxError(
+                ErrorCodes.Unsupported,
+                `container fast-path inflate failed: ${e}`
+            );
+        }
+        await this.writeContainerFromInnerFile(innerPath, containerWriter);
+    }
+
+    /**
+     * AES-CBC（NoPadding 解密）产出的 T1 尾部保留 PKCS#7 填充（1..16 字节），
+     * 会污染 readGzipIsize 的末 8 字节朴素读取并干扰流式解压守卫。
+     * 校验尾部填充合法后 truncate 为精确 gz 流；非法填充抛 Unsupported 交由调用方回退模型路径。
+     */
+    private static async stripPkcs7Padding(path: string): Promise<void> {
+        const file = await fs.open(path, fs.OpenMode.READ_WRITE);
+        try {
+            const stat = await fs.stat(file.fd);
+            if (stat.size === 0) {
+                return;
+            }
+            const tailLen = Math.min(16, stat.size);
+            const tail = new ArrayBuffer(tailLen);
+            const got = await fs.read(file.fd, tail, { offset: stat.size - tailLen });
+            if (got !== tailLen) {
+                throw new KdbxError(ErrorCodes.Unsupported, 'container fast-path aes tail read');
+            }
+            const view = new Uint8Array(tail);
+            const padLen = view[tailLen - 1];
+            if (padLen < 1 || padLen > 16 || padLen > stat.size) {
+                throw new KdbxError(ErrorCodes.Unsupported, 'container fast-path aes padding length');
+            }
+            for (let i = tailLen - padLen; i < tailLen; i++) {
+                if (view[i] !== padLen) {
+                    throw new KdbxError(ErrorCodes.Unsupported, 'container fast-path aes padding bytes');
+                }
+            }
+            await fs.truncate(file.fd, stat.size - padLen);
+        } finally {
+            try { fs.closeSync(file.fd); } catch { /* ignore */ }
+        }
     }
 
     /**
@@ -333,8 +481,9 @@ export class KdbxFormat {
                         throw new KdbxError(ErrorCodes.FileCorrupt, 'no encryption IV');
                     }
                     const chaCha = new ChaCha20(new Uint8Array(keys.cipherKey), new Uint8Array(iv));
-                    const decryptBlock = (data: Uint8Array): void => {
+                    const decryptBlock = (data: Uint8Array): Promise<void> => {
                         chaCha.xorInPlace(data);
+                        return Promise.resolve();
                     };
 
                     // lseek 到加密数据起始处
@@ -1140,7 +1289,7 @@ export class KdbxFormat {
         kdfParameters.set('S', ValueType.Bytes, kdfSalt);
     }
 
-    private computeKeysV4() {
+    private computeKeysV4(): Promise<KeysV4> {
         const masterSeed = this.kdbx.header.masterSeed;
         if (!masterSeed || masterSeed.byteLength !== 32) {
             return Promise.reject(new KdbxError(ErrorCodes.FileCorrupt, 'bad master seed'));

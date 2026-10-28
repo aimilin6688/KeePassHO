@@ -420,8 +420,7 @@ export class KdbxUtils {
           const bytes: ArrayBuffer = ByteUtils.bytesToBuffer(await reader.readAll());
           kdbx = await KdbxUtils.arrayBufferToKdbx(bytes, credentialsParam, credentials);
         }
-        hilog.info(DOMAIN, TAG, 'm0 consume: %{public}d ms, streaming=%{public}s',
-          Date.now() - startTime, reader.isStreaming);
+        hilog.info(DOMAIN, TAG, 'm0 consume: %{public}d ms, streaming=%{public}s', Date.now() - startTime, reader.isStreaming);
         return kdbx;
       } finally {
         reader.close();
