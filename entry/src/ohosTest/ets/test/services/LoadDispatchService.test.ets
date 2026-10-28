@@ -133,7 +133,8 @@ export default function LoadDispatchServiceTest() {
       smallDbPath = testDir + '/dispatch-small.kdbx';
       const fileManager = new KdbxFileManager(StorageType.LOCAL);
       await fileManager.write(smallDbPath, await database.save());
-      expect(Constants.SIZE_DISPATCH_LOAD).assertTrue();
+      // 调度已被 SIZE_DISPATCH_LOAD 熔断关闭（统一走 Worker），此处仅校验熔断开关状态
+      expect(Constants.SIZE_DISPATCH_LOAD).assertFalse();
       expect(Constants.SYNC_LOAD_MAX_BYTES).assertEqual(4 * 1024 * 1024);
     });
 

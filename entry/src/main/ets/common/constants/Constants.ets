@@ -21,9 +21,11 @@ export class Constants {
   public static readonly SYNC_LOAD_MAX_BYTES: number = 4 * 1024 * 1024;
 
   /**
-   * 分级加载调度总开关（kill switch）：false 时恢复"恒 Worker"现状行为
+   * 分级加载调度总开关（kill switch）：false 时恢复"恒 Worker"现状行为。
+   * 当前关闭：主线程直开存在 THREAD_BLOCK_6S appfreeze 风险（Test.kdbx 825KB/2032 条目
+   * 主线程解析 10-14s），统一走 Worker；KPSN 快照主线程还原的剩余冻结见 m0 consume 日志
    */
-  public static readonly SIZE_DISPATCH_LOAD: boolean = true;
+  public static readonly SIZE_DISPATCH_LOAD: boolean = false;
 
   // --------------- S4 附件磁盘化（内容寻址加密缓存） ----------------
   /**
