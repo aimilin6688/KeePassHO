@@ -178,7 +178,6 @@ selectedImportFormatId === 'JSON' && lastErrorCode ∈ { INVALID_FILE_FORMAT, IN
 | catalog 实例化 dispatcher 构造成本 | dispatcher 构造仅组装轻量对象（无 I/O），每次 getCatalog 新建可接受；如需可缓存 |
 | 全局单例残留状态（上次导入格式名串扰下次） | Facade 每次导入开头 reset；测试用例独立 reset |
 | `INVALID_FILE_FORMAT` 非独占错误码 | 弹窗条件叠加「用户所选顶层格式 === JSON」前置判定 |
-| 改动 `import_wizard_unknown_format` 旧值影响既有断言 | 保留原 key 原值，提示行走新 key |
 | string 资源漂移（base/zh_CN 不成对） | 新增资源两 locale 成对提交，arkts_check + build 双资源校验兜底 |
 
 ## 九、交付与验证记录（2026-10-28，HUAWEI Mate 60 Pro+）
