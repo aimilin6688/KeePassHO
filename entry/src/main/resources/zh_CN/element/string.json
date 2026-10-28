@@ -3993,6 +3993,10 @@
       "value": "导入成功（%1$s），共 %2$d 条记录"
     },
     {
+      "name": "import_success_no_format",
+      "value": "导入成功，共 %1$d 条记录"
+    },
+    {
       "name": "import_json_unsupported_title",
       "value": "无法识别该 JSON 文件"
     },

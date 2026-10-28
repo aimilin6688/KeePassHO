@@ -3993,6 +3993,10 @@
       "value": "Imported (%1$s), %2$d entries in total"
     },
     {
+      "name": "import_success_no_format",
+      "value": "Imported %1$d entries in total"
+    },
+    {
       "name": "import_json_unsupported_title",
       "value": "Unrecognized JSON file"
     },
