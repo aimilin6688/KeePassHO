@@ -910,7 +910,7 @@
     },
     {
       "name": "opening_database",
-      "value": "正在打开数据库..."
+      "value": "正在打开..."
     },
     {
       "name": "select_database_file",
