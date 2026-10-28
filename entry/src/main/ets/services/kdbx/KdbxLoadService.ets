@@ -127,7 +127,7 @@ export default class KdbxLoadService {
    * 大库/未知走 Worker。precheckSize 随参数透传供守卫去重；
    * 成功回调统一回填调度缓存（fileSize 回传）
    */
-  private static dispatchAndLoad(loadParam: LoadDatabase, callback?: KdbxLoadServiceCallback): void {
+  public static dispatchAndLoad(loadParam: LoadDatabase, callback?: KdbxLoadServiceCallback): void {
     const wrapped: KdbxLoadServiceCallback = {
       onLoadMessage: callback?.onLoadMessage,
       onSuccessMessage: (message: SuccessMessage) => {

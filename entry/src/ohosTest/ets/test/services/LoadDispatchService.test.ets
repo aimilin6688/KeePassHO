@@ -188,7 +188,7 @@ export default function LoadDispatchServiceTest() {
             onSuccessMessage: (msg: SuccessMessage) => { resolve(msg); },
             onErrorMessage: (msg: LoadMessage) => { reject(new Error(String(msg.message))); }
           };
-          KdbxLoadService.loadDatabase(loadParam, callback);
+          KdbxLoadService.dispatchAndLoad(loadParam, callback);
         }), TEST_TIMEOUT_MS);
       // 主线程直开：data 为 Kdbx 实例（零协议税），m0Path 未设置
       expect(message.type).assertEqual(MessageType.SUCCESS);
@@ -214,7 +214,7 @@ export default function LoadDispatchServiceTest() {
               onSuccessMessage: (msg: SuccessMessage) => { resolve(msg); },
               onErrorMessage: (msg: LoadMessage) => { reject(new Error(String(msg.message))); }
             };
-            KdbxLoadService.loadDatabase(loadParam, callback);
+            KdbxLoadService.dispatchAndLoad(loadParam, callback);
           }), TEST_TIMEOUT_MS);
         // Worker 路径：M0 会话文件路径回传，data 为空缓冲；precheckSize 已随任务透传守卫
         expect(message.type).assertEqual(MessageType.SUCCESS);
@@ -241,7 +241,7 @@ export default function LoadDispatchServiceTest() {
           onSuccessMessage: (msg: SuccessMessage) => { resolve('success'); },
           onErrorMessage: (msg: LoadMessage) => { resolve('error:' + String(msg.message)); }
         };
-        KdbxLoadService.loadDatabase(loadParam, callback);
+        KdbxLoadService.dispatchAndLoad(loadParam, callback);
       }), TEST_TIMEOUT_MS);
       // 未知大小保守走 Worker：真实读取流程报错
       expect(outcome.startsWith('error')).assertTrue();

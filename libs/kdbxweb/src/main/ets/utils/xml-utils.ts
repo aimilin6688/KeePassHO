@@ -269,23 +269,28 @@ export function setProtectedText(node: Node, text: ProtectedValue | string): voi
 }
 
 export function getProtectedBinary(node: Node): KdbxBinaryOrRef | undefined {
-  if ((node as any).protectedValue) {
-    return (node as any).protectedValue;
+  try {
+    if ((node as any).protectedValue) {
+      return (node as any).protectedValue;
+    }
+    const text = node.textContent;
+    const ref = (<Element> node).getAttribute(XmlNames.Attr.Ref);
+    if (ref) {
+      return { ref };
+    }
+    if (!text) {
+      return undefined;
+    }
+    const compressed = strToBoolean((<Element> node).getAttribute(XmlNames.Attr.Compressed));
+    let bytes = base64ToBytes(text);
+    if (compressed) {
+      bytes = ungzip(bytes);
+    }
+    return arrayToBuffer(bytes);
+  } catch (error) {
+    console.warn('skip undecodable entry binary: ' + (error as Error).message);
+    return;
   }
-  const text = node.textContent;
-  const ref = (<Element> node).getAttribute(XmlNames.Attr.Ref);
-  if (ref) {
-    return { ref };
-  }
-  if (!text) {
-    return undefined;
-  }
-  const compressed = strToBoolean((<Element> node).getAttribute(XmlNames.Attr.Compressed));
-  let bytes = base64ToBytes(text);
-  if (compressed) {
-    bytes = ungzip(bytes);
-  }
-  return arrayToBuffer(bytes);
 }
 
 export function setProtectedBinary(node: Node, binary: KdbxBinaryOrRef): void {
