@@ -199,6 +199,10 @@ export struct DatabaseView {
   private listScroller: ListScroller = new ListScroller();
   // 搜索防抖定时器：连续按键只在停顿后执行一次全库搜索
   private searchDebounceTimer: number = -1;
+  // 分组滚动位置记忆：groupId -> 离开时的首个可见项索引（LazyForEach 重建后像素偏移会被已加载内容截断，统一按索引恢复）
+  private groupFirstVisibleIndex: Map<string, number> = new Map();
+  // 当前列表首个可见项索引（List.onScrollIndex 实时维护）
+  private firstVisibleIndex: number = 0;
   // LazyForEach 数据源：条目/分组数据经 refreshList() 推入，按可视区按需创建行组件
   private listSource: DbViewDataSource = new DbViewDataSource();
   // 列表数据版本号：作为键值后缀，数据刷新时可见行整体重建（行内容直读模型字段，键值不变不会重刷）
@@ -745,12 +749,36 @@ export struct DatabaseView {
    * 在分栏模式下，直接更新左侧列表内容
    */
   /**
+   * 记录当前分组的滚动位置（进入子分组/条目/编辑前调用）
+   */
+  private saveCurrentScrollState(): void {
+    if (this.currentGroup) {
+      this.groupFirstVisibleIndex.set(this.currentGroup.uuid.id, this.firstVisibleIndex);
+    }
+  }
+
+  /**
+   * 按首可见项索引恢复列表滚动位置
+   * LazyForEach 重建后像素偏移会被已加载内容截断，scrollToIndex 可直接跳转未加载项
+   * @param targetIndex 首个可见项索引
+   */
+  private restoreListScroll(targetIndex: number): void {
+    setTimeout(() => {
+      const maxIndex: number = Math.max(0, this.listSource.totalCount() - 1);
+      this.listScroller.scrollToIndex(Math.min(targetIndex, maxIndex));
+    }, 50);
+  }
+
+  /**
    * 导航到指定分组
    * @param group 目标分组
    * @param updateBreadcrumb 是否更新面包屑导航（收藏条目点击不更新）
    */
   private navigateToGroup(group: KdbxGroup, updateBreadcrumb: boolean = true) {
     hilog.info(DOMAIN, TAG, `Navigate to group: ${group.uuid.id}`);
+    this.saveCurrentScrollState();
+    // 数据重建会重置 List 滚动，切换前先捕获目标分组记忆的滚动位置
+    const savedIndex: number = this.groupFirstVisibleIndex.get(group.uuid.id) ?? 0;
     this.currentGroup = group;
     this.titleName = this.getGroupTitle(group);
 
@@ -776,6 +804,8 @@ export struct DatabaseView {
       this.updateBreadcrumb(group);
     }
     this.childDbHintBarController.updateHint();
+    // 恢复目标分组记忆的滚动位置
+    this.restoreListScroll(savedIndex);
   }
 
   /**
@@ -853,11 +883,14 @@ export struct DatabaseView {
    */
   private navigateToParentGroup() {
     hilog.info(DOMAIN, TAG, `Navigate to parent group`);
+    this.saveCurrentScrollState();
     if (this.currentGroup && this.currentGroup.parentGroup) {
       // 记录父分组
       const parentGroup = this.currentGroup.parentGroup;
       // 判断父分组是否是根分组
       const isRootGroup = !parentGroup.parentGroup || parentGroup.uuid.id === this.database?.getDefaultGroup()?.uuid.id;
+      // 数据重建会重置 List 滚动，切换前先捕获父分组记忆的滚动位置
+      const savedIndex: number = this.groupFirstVisibleIndex.get(parentGroup.uuid.id) ?? 0;
 
       this.currentGroup = parentGroup;
       this.titleName = this.getGroupTitle(parentGroup);
@@ -871,10 +904,14 @@ export struct DatabaseView {
       // 更新面包屑导航
       this.updateBreadcrumb(parentGroup);
       this.childDbHintBarController.updateHint();
+      // 恢复父分组记忆的滚动位置
+      this.restoreListScroll(savedIndex);
     } else {
       // 没有父分组，返回到根分组
       const rootGroup = this.database?.getDefaultGroup();
       if (rootGroup) {
+        // 数据重建会重置 List 滚动，切换前先捕获根分组记忆的滚动位置
+        const savedIndex: number = this.groupFirstVisibleIndex.get(rootGroup.uuid.id) ?? 0;
         this.currentGroup = rootGroup;
         this.titleName = this.getGroupTitle(rootGroup);
         this.showBack = false;
@@ -886,6 +923,8 @@ export struct DatabaseView {
         // 更新面包屑导航
         this.updateBreadcrumb(rootGroup);
         this.childDbHintBarController.updateHint();
+        // 恢复根分组记忆的滚动位置
+        this.restoreListScroll(savedIndex);
       }
     }
   }
@@ -1275,6 +1314,8 @@ export struct DatabaseView {
    * 编辑条目
    */
   private editEntry(entry: KdbxEntry) {
+    // 记录当前分组滚动位置（覆盖页面触发的数据重建可能重置滚动）
+    this.saveCurrentScrollState();
     const entryParam: EntryParam = {
       groupId: entry.parentGroup?.uuid.id,
       entryId: entry.uuid.id
@@ -1866,18 +1907,23 @@ export struct DatabaseView {
     let loadParam = LoadDatabase.byDbFileParam(FileService.getDbFileParam());
     KdbxLoadService.loadDatabase(loadParam, {
       onSuccessMessage: (successMessage: SuccessMessage) => {
-        KdbxUtils.successMessageToKdbx(successMessage, loadParam).then((database: Kdbx) => {
-          FileService.resetDbFileParam(database, successMessage.modifiedTime, successMessage.version ?? null,
-            successMessage.contentHash ?? null);
-          this.refreshText = $r('app.string.refreshing_message');
-          EventBus.emit<void>(EventBus.DATABASE_RELOAD);
-          CommonUtils.showToast({ message: $r('app.string.refresh_success') });
-          this.isRefreshing = false;
-        }).catch((error: Error) => {
-          this.refreshText = error.message;
-          CommonUtils.showToast({ message: this.refreshText });
-          this.isRefreshing = false;
-        });
+        // 主线程 m0 还原（大库可达数秒）：刷新条停留在"加载完成"会误导，切到"正在打开数据库"；
+        // 先让文案渲染再进入还原（流式解析以微任务连续执行会饿死渲染队列，文案否则迟到 1.4s）
+        this.refreshText = $r('app.string.opening_database');
+        setTimeout(() => {
+          KdbxUtils.successMessageToKdbx(successMessage, loadParam).then((database: Kdbx) => {
+            FileService.resetDbFileParam(database, successMessage.modifiedTime, successMessage.version ?? null,
+              successMessage.contentHash ?? null);
+            this.refreshText = $r('app.string.refreshing_message');
+            EventBus.emit<void>(EventBus.DATABASE_RELOAD);
+            CommonUtils.showToast({ message: $r('app.string.refresh_success') });
+            this.isRefreshing = false;
+          }).catch((error: Error) => {
+            this.refreshText = error.message;
+            CommonUtils.showToast({ message: this.refreshText });
+            this.isRefreshing = false;
+          });
+        }, 200);
       },
       onLoadMessage: (message: LoadMessage) => {
         this.refreshText = ResourceManager.getMessage(message.message);
@@ -2182,8 +2228,8 @@ export struct DatabaseView {
    */
   private updateUI() {
     hilog.debug(DOMAIN, TAG, 'Execute updateUI');
-    // 保存当前滚动位置
-    let savedScrollOffset = this.listScroller.currentOffset()?.yOffset || 0;
+    // 保存当前首个可见项索引（LazyForEach 重建后像素偏移会被已加载内容截断，索引恢复更可靠）
+    const savedIndex: number = this.firstVisibleIndex;
     // 重新更新当前分组
     if (this.currentGroup) {
       this.currentGroup = this.database?.getGroup(this.currentGroup.uuid);
@@ -2203,9 +2249,7 @@ export struct DatabaseView {
     }
     this.childDbHintBarController.updateHint();
     // 恢复滚动位置
-    setTimeout(() => {
-      this.listScroller.scrollTo({ xOffset: 0, yOffset: savedScrollOffset, animation: { duration: 0 } });
-    }, 50);
+    this.restoreListScroll(savedIndex);
   }
 
   /**
@@ -2902,6 +2946,8 @@ export struct DatabaseView {
                           }
                           // 更新选中的条目ID并导航
                           this.selectedEntryId = item.uuid.id;
+                          // 记录当前分组滚动位置（覆盖页面触发的数据重建可能重置滚动）
+                          this.saveCurrentScrollState();
                           const entryParam: EntryParam = { entryId: item.uuid.id, groupId: item.parentGroup?.uuid.id };
                           this.navPathStack.pushPathByName(PageConstants.PAGE_ENTRY_VIEW, entryParam);
                         }
@@ -2935,6 +2981,10 @@ export struct DatabaseView {
             })
             .scrollBar(BarState.Auto)
             .cachedCount(5)
+            .onScrollIndex((firstIndex: number) => {
+              // 实时维护首个可见项索引，供滚动位置记忆/恢复使用
+              this.firstVisibleIndex = firstIndex;
+            })
             .clipContent(ContentClipMode.SAFE_AREA)
           }
           .backgroundColor($r("app.color.bg_primary"))
