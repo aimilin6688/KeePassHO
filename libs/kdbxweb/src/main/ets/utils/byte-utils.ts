@@ -33,15 +33,52 @@ export function stringToBytes(str: string): Uint8Array {
   return textEncoder.encodeInto(str);
 }
 
+/**
+ * 规范化 base64 输入：兼容上游 atob 的 forgiving-base64 语义（容忍空白字符）；
+ * OHOS util decodeSync 为严格模式，含空白/换行时抛"unsupported characters"。
+ * 长度非 4 的整数倍时在末尾补齐 =
+ */
+function normalizeBase64Input(str: string): string {
+  let input: string = str;
+  if (/\s/.test(input)) {
+    input = input.replace(/\s+/g, '');
+  }
+  if (input.length % 4 !== 0) {
+    input += '='.repeat(4 - input.length % 4);
+  }
+  return input;
+}
+
+/**
+ * 解码失败诊断：定位首个非法字符的位置、码点与邻域码点序列，
+ * 用于区分内容问题（空白/异物字符）与管道损坏（截断/乱码/U+FFFD）
+ */
+function describeBase64Failure(input: string, cause: Error): Error {
+  const match: RegExpExecArray | null = /[^A-Za-z0-9+/=]/.exec(input);
+  if (match !== null) {
+    const badIndex: number = match.index;
+    const from: number = Math.max(0, badIndex - 8);
+    const to: number = Math.min(input.length, badIndex + 9);
+    const context: string[] = [];
+    for (let i: number = from; i < to; i++) {
+      context.push('0x' + input.charCodeAt(i).toString(16));
+    }
+    return new Error(`${cause.message} [len=${input.length}, firstBad@${badIndex}` +
+      ` U+${match[0].charCodeAt(0).toString(16)}, ctx=${context.join(' ')}]`);
+  }
+  return new Error(`${cause.message} [len=${input.length}]`);
+}
+
 export function base64ToBytes(str: string): Uint8Array {
   if (str === null || str.length === 0) {
     return new Uint8Array(0);
   }
-  // 如果字符串长度不是4的整数倍，则在字符串末尾追加 =
-  if (str.length % 4 !== 0) {
-    str += '='.repeat(4 - str.length % 4);
+  const input: string = normalizeBase64Input(str);
+  try {
+    return base64.decodeSync(input);
+  } catch (error) {
+    throw describeBase64Failure(input, error as Error);
   }
-  return base64.decodeSync(str);
 }
 
 export function stringToBase64(str: string): string {
@@ -55,11 +92,12 @@ export function base64ToString(str: string): string {
   if (str === null || str.length === 0) {
     return '';
   }
-  // 如果字符串长度不是4的整数倍，则在字符串末尾追加 =
-  if (str.length % 4 !== 0) {
-    str += '='.repeat(4 - str.length % 4);
+  const input: string = normalizeBase64Input(str);
+  try {
+    return textDecoder.decodeToString(base64.decodeSync(input));
+  } catch (error) {
+    throw describeBase64Failure(input, error as Error);
   }
-  return textDecoder.decodeToString(base64.decodeSync(str));
 }
 
 
