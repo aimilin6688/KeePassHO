@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
-    <path d="M15 15h3v3h-3v-3zm3-3h3v3h-3v-3zm0-3h3v3h-3V9zm-3 0h3v3h-3V9zm-9 9h3v3H6v-3zm-3 0h3v3H3v-3zm9-9h3v3h-3V9zm0 6h3v3h-3v-3zm-3 3h3v3H9v-3zm-3-3h3v3H6v-3zm9 3h3v3h-3v-3zm3-3h3v3h-3v-3zM3 9h3v3H3V9zm3 0h3v3H6V9zm3-3h3v3H9V6zm-3 0h3v3H6V6zm-3 0h3v3H3V6zm9 0h3v3h-3V6zm3 3h3v3h-3V9zM3 15h3v3H3v-3zm3-3h3v3H6v-3z" fill="currentColor"/>
+    <path d="M3,11h8V3H3V11z M5,5h4v4H5V5z M6,6h2v2H6V6z M3,21h8v-8H3V21z M5,15h4v4H5V15z M6,16h2v2H6V16z M13,3v8h8V3H13z M19,9h-4V5h4V9z M16,6h2v2H16V6z M13,13h2v2H13V13z M15,15h2v2H15V15z M17,13h2v2H17V13z M19,15h2v2H19V15z M13,17h2v2H13V17z M17,17h2v2H17V17z M15,19h2v2H15V19z M19,19h2v2H19V19z" fill="currentColor"/>
 </svg>
