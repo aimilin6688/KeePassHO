@@ -327,42 +327,11 @@ struct ColumnMappingWizard {
   private previewStep() {
     Column() {
       Row() {
-        if (this.detectedFormatName !== '') {
-          Text(ResourceManager.getString($r('app.string.import_wizard_detected_format'), this.detectedFormatName))
-            .fontSize(15)
-            .fontColor($r('app.color.text_primary'))
-            .layoutWeight(1)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        } else {
-          Text(ResourceManager.getString($r('app.string.import_wizard_unknown_format')))
-            .fontSize(15)
-            .fontColor($r('app.color.text_secondary'))
-            .layoutWeight(1)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
         Text(ResourceManager.getString($r('app.string.import_wizard_total_rows'), this.totalRowEstimate))
           .fontSize(13)
-          .fontColor($r('app.color.text_secondary'))
-      }
-      .width('100%')
-      .padding(16)
-
-      // 未识别来源宽慰提示：任何 CSV 均可经列映射导入（见 docs/import-format-hints-design.md §4.2）
-      if (this.detectedFormatName === '') {
-        Text(ResourceManager.getString($r('app.string.import_wizard_unknown_format_hint')))
-          .fontSize(12)
-          .fontColor($r('app.color.text_secondary'))
-          .width('100%')
-          .padding({ left: 16, right: 16, bottom: 12 })
-      }
-
-      Row() {
-        Text(ResourceManager.getString($r('app.string.import_wizard_encoding_label')))
-          .fontSize(14)
-          .fontColor($r('app.color.text_secondary'))
           .layoutWeight(1)
+          .fontColor($r('app.color.text_secondary'))
+
         Select(this.buildEncodingOptions())
           .selected(this.encodingOptionIndex())
           .value(this.encodingOptionLabel(this.selectedEncoding))
@@ -373,7 +342,6 @@ struct ColumnMappingWizard {
       }
       .width('100%')
       .padding({ left: 16, right: 16, bottom: 12 })
-
       Scroll() {
         Column() {
           // 表格式预览：第一行为标题（表头），列多时横向滚动，单元格超过 20 字符截断

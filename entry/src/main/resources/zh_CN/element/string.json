@@ -909,6 +909,10 @@
       "value": "加载完成..."
     },
     {
+      "name": "opening_database",
+      "value": "正在打开数据库..."
+    },
+    {
       "name": "select_database_file",
       "value": "请选择数据库文件"
     },
@@ -1287,6 +1291,14 @@
     {
       "name": "save_saving",
       "value": "保存中..."
+    },
+    {
+      "name": "save_preparing",
+      "value": "正在准备保存..."
+    },
+    {
+      "name": "reloading_database",
+      "value": "正在重新加载..."
     },
     {
       "name": "refresh_success",
@@ -3581,20 +3593,8 @@
       "value": "确认"
     },
     {
-      "name": "import_wizard_detected_format",
-      "value": "识别格式：%s"
-    },
-    {
-      "name": "import_wizard_unknown_format",
-      "value": "未识别来源"
-    },
-    {
       "name": "import_wizard_total_rows",
       "value": "%d 行数据"
-    },
-    {
-      "name": "import_wizard_encoding_label",
-      "value": "文件编码"
     },
     {
       "name": "import_wizard_encoding_auto",
@@ -3983,10 +3983,6 @@
     {
       "name": "import_format_generic_note",
       "value": "未识别来源时进入列映射向导，手动指定列后仍可导入"
-    },
-    {
-      "name": "import_wizard_unknown_format_hint",
-      "value": "支持任意 CSV：在“映射”步骤手动指定每列对应的字段即可"
     },
     {
       "name": "import_success_with_format",

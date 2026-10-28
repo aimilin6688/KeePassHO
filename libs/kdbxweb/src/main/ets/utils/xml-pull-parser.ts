@@ -315,12 +315,7 @@ export class SequentialReaderChunkReader implements ChunkReader {
     }
 }
 
-// ==================== 事件类型 ====================
-
-interface XmlStartEvent { type: 'start'; name: string; attrs: Map<string, string>; }
-interface XmlEndEvent { type: 'end'; name: string; }
-interface XmlTextEvent { type: 'text'; text: string; }
-type XmlEvent = XmlStartEvent | XmlEndEvent | XmlTextEvent;
+// ==================== 事件接口 ====================
 
 interface XmlHandler {
     onStartElement(name: string, attrs: Map<string, string>): void;
@@ -330,31 +325,67 @@ interface XmlHandler {
 
 // ==================== KdbxXmlPullParser tokenizer ====================
 
+/** 无属性元素的共享属性表（handler 仅 get 读取，严禁写入） */
+const EMPTY_ATTRS: Map<string, string> = new Map<string, string>();
+
+/**
+ * 仅首尾存在 ASCII 空白时才真正 trim，避免每标签一次无条件字符串分配
+ */
+function trimIfNeeded(s: string): string {
+    const n = s.length;
+    if (n === 0) {
+        return s;
+    }
+    // 首尾均 > 0x20：不可能有前后导空白，原串直接返回
+    if (s.charCodeAt(0) > 32 && s.charCodeAt(n - 1) > 32) {
+        return s;
+    }
+    return s.trim();
+}
+
+/**
+ * 解析进度上报（可选）：宿主传入后解析器周期性让出事件循环（macrotask 边界）
+ * 并回调当前百分比。流式解析的块读取多由内存解包缓冲以微任务连续满足，
+ * 不让出则计时器/渲染队列被饿死，主线程 HUD 的进度文案无法刷新。
+ */
+export interface XmlParseProgress {
+    /** 进度回调（1~99；完成态由宿主处理） */
+    onProgress: (percent: number) => void;
+    /** 进度分母：XML 区总字节数（容器场景为 xmlLength） */
+    totalBytes: number;
+    /** 上报/让出间隔（毫秒，默认 150） */
+    intervalMs?: number;
+}
+
 /**
  * 手写状态机 XML 拉取解析器（设计文档 §7.2）。
  * 输入：FileChunkReader（256KB 块，跨块标签/实体缓冲拼接）。
- * 输出：事件式（startElement/endElement/text），无中间节点树。
+ * 输出：事件式（startElement/endElement/text），无中间节点树；
+ * 解析到即同步回调 handler（无事件对象/队列中转，降低百万级事件的分配开销）。
  * 支持：元素/属性/自闭合/文本实体/CDATA/注释/声明。跨块安全。
  */
 export class KdbxXmlPullParser {
     private readonly reader: ChunkReader;
     private readonly handler: XmlHandler;
+    private readonly progress?: XmlParseProgress;
     private pending: string = '';
     /** 扫描游标：extract 系列只前移 pos，不再对整段 remainder 反复 substring（每块 O(n²) → O(n)） */
     private pos: number = 0;
     private eof: boolean = false;
-    private eventQueue: XmlEvent[] = [];
-    /** dispatch 游标：替代 shift() 逐事件 O(n) 搬移 */
-    private eventPos: number = 0;
+    /** 进度模式下已消费字符数（XML 以 ASCII 为主，字符数≈字节数，作进度分子足够） */
+    private progressChars: number = 0;
+    /** 上次进度上报/让出时间戳 */
+    private lastProgressAt: number = 0;
     // 阶段耗时统计（定位主线程模型还原慢的热点）
     private statReadMs: number = 0;
     private statProcessMs: number = 0;
     private statChunks: number = 0;
     private statEvents: number = 0;
 
-    constructor(reader: ChunkReader, handler: XmlHandler) {
+    constructor(reader: ChunkReader, handler: XmlHandler, progress?: XmlParseProgress) {
         this.reader = reader;
         this.handler = handler;
+        this.progress = progress;
     }
 
     parse(): Promise<void> {
@@ -386,40 +417,47 @@ export class KdbxXmlPullParser {
                     this.pos = 0;
                 }
                 this.pending += chunk;
+                if (this.progress) {
+                    this.progressChars += chunk.length;
+                }
             }
             const processStart = Date.now();
             this.extract();
-            this.dispatch();
             this.statProcessMs += Date.now() - processStart;
             if (this.eof) {
                 return Promise.resolve();
+            }
+            // 进度模式下周期让出事件循环（macrotask 边界）并上报百分比：
+            // 内存解包缓冲以微任务连续供块，不让出则计时器/渲染队列被饿死
+            if (this.progress) {
+                const now = Date.now();
+                if (now - this.lastProgressAt >= (this.progress.intervalMs ?? 150)) {
+                    this.lastProgressAt = now;
+                    this.reportProgress();
+                    return new Promise<void>((resolve: (value: void) => void) => {
+                        setTimeout(resolve, 0);
+                    }).then(() => this.fillAndProcess());
+                }
             }
             return this.fillAndProcess();
         });
     }
 
-    private dispatch(): void {
-        while (this.eventPos < this.eventQueue.length) {
-            const ev = this.eventQueue[this.eventPos];
-            this.eventPos++;
-            this.statEvents++;
-            if (ev.type === 'start') {
-                this.handler.onStartElement(ev.name, ev.attrs);
-            } else if (ev.type === 'end') {
-                this.handler.onEndElement(ev.name);
-            } else {
-                this.handler.onText(ev.text);
-            }
+    /** 上报当前解析进度（百分比，1~99） */
+    private reportProgress(): void {
+        if (!this.progress || this.progress.totalBytes <= 0) {
+            return;
         }
-        this.eventQueue = [];
-        this.eventPos = 0;
+        const percent = Math.min(99, Math.floor(this.progressChars * 100 / this.progress.totalBytes));
+        this.progress.onProgress(percent);
     }
 
     private flushRemaining(): void {
         if (this.pos < this.pending.length) {
             const text = decodeEntities(this.pending.substring(this.pos));
             if (text.length > 0) {
-                this.eventQueue.push({ type: 'text', text });
+                this.handler.onText(text);
+                this.statEvents++;
             }
         }
         this.pending = '';
@@ -427,38 +465,41 @@ export class KdbxXmlPullParser {
     }
 
     private extract(): void {
-        while (this.pos < this.pending.length) {
-            if (this.pending[this.pos] === '<') {
+        const p = this.pending;
+        const n = p.length;
+        while (this.pos < n) {
+            // charCode 数值比较：避免 string 索引产生单字符对象
+            if (p.charCodeAt(this.pos) === 60 /* '<' */) {
                 if (!this.extractMarkup()) {
                     return;
                 }
-            } else {
-                if (!this.extractText()) {
-                    return;
-                }
+            } else if (!this.extractText()) {
+                return;
             }
         }
     }
 
     private extractText(): boolean {
-        const lt = this.pending.indexOf('<', this.pos);
+        const p = this.pending;
+        const lt = p.indexOf('<', this.pos);
         if (lt < 0) {
             if (this.eof) {
-                const text = decodeEntities(this.pending.substring(this.pos));
+                const text = decodeEntities(p.substring(this.pos));
                 if (text.length > 0) {
-                    this.eventQueue.push({ type: 'text', text });
+                    this.handler.onText(text);
+                    this.statEvents++;
                 }
-                this.pos = this.pending.length;
+                this.pos = p.length;
                 return true;
             }
             // 无 '<' 且未 EOF：文本跨块，保留 pos 等下一块拼接后重扫
             return false;
         }
         if (lt > this.pos) {
-            const raw = this.pending.substring(this.pos, lt);
-            const text = decodeEntities(raw);
+            const text = decodeEntities(p.substring(this.pos, lt));
             if (text.length > 0) {
-                this.eventQueue.push({ type: 'text', text });
+                this.handler.onText(text);
+                this.statEvents++;
             }
         }
         this.pos = lt;
@@ -467,58 +508,61 @@ export class KdbxXmlPullParser {
 
     private extractMarkup(): boolean {
         const p = this.pending;
-        if (p.startsWith('<!--', this.pos)) {
-            const end = p.indexOf('-->', this.pos);
-            if (end < 0) {
-                return false;
+        const pos = this.pos;
+        // 单字符分派替代 3 次 startsWith 全串扫描：'!'=注释/CDATA，'?'=声明
+        const c1 = p.charCodeAt(pos + 1);
+        if (c1 === 33 /* '!' */) {
+            if (p.startsWith('<!--', pos)) {
+                const end = p.indexOf('-->', pos);
+                if (end < 0) {
+                    return false;
+                }
+                this.pos = end + 3;
+                return true;
             }
-            this.pos = end + 3;
-            return true;
-        }
-        if (p.startsWith('<![CDATA[', this.pos)) {
-            const end = p.indexOf(']]>', this.pos);
-            if (end < 0) {
-                return false;
+            if (p.startsWith('<![CDATA[', pos)) {
+                const end = p.indexOf(']]>', pos);
+                if (end < 0) {
+                    return false;
+                }
+                const content = p.substring(pos + 9, end);
+                if (content.length > 0) {
+                    this.handler.onText(content);
+                    this.statEvents++;
+                }
+                this.pos = end + 3;
+                return true;
             }
-            const content = p.substring(this.pos + 9, end);
-            if (content.length > 0) {
-                this.eventQueue.push({ type: 'text', text: content });
-            }
-            this.pos = end + 3;
-            return true;
-        }
-        if (p.startsWith('<?', this.pos)) {
-            const end = p.indexOf('?>', this.pos);
+        } else if (c1 === 63 /* '?' */) {
+            const end = p.indexOf('?>', pos);
             if (end < 0) {
                 return false;
             }
             this.pos = end + 2;
             return true;
         }
-        const gt = this.findTagEnd(p, this.pos);
+        const gt = this.findTagEnd(p, pos);
         if (gt < 0) {
             return false;
         }
-        const tagStr = p.substring(this.pos, gt + 1);
+        const tagStr = p.substring(pos, gt + 1);
         this.pos = gt + 1;
         this.parseTag(tagStr);
         return true;
     }
 
     private findTagEnd(s: string, start: number): number {
-        let inQuote = '';
+        let inQuote = 0;
         for (let i = start + 1; i < s.length; i++) {
-            const c = s[i];
-            if (inQuote) {
+            const c = s.charCodeAt(i);
+            if (inQuote !== 0) {
                 if (c === inQuote) {
-                    inQuote = '';
+                    inQuote = 0;
                 }
-            } else {
-                if (c === '"' || c === "'") {
-                    inQuote = c;
-                } else if (c === '>') {
-                    return i;
-                }
+            } else if (c === 34 /* '"' */ || c === 39 /* '\'' */) {
+                inQuote = c;
+            } else if (c === 62 /* '>' */) {
+                return i;
             }
         }
         return -1;
@@ -526,13 +570,13 @@ export class KdbxXmlPullParser {
 
     private parseTag(tagStr: string): void {
         let s = tagStr.substring(1, tagStr.length - 1);
-        if (s[0] === '/') {
-            const name = s.substring(1).trim();
-            this.eventQueue.push({ type: 'end', name });
+        if (s.charCodeAt(0) === 47 /* '/' */) {
+            this.handler.onEndElement(trimIfNeeded(s.substring(1)));
+            this.statEvents++;
             return;
         }
         let selfClose = false;
-        if (s.endsWith('/')) {
+        if (s.length > 0 && s.charCodeAt(s.length - 1) === 47 /* '/' */) {
             selfClose = true;
             s = s.substring(0, s.length - 1);
         }
@@ -540,27 +584,33 @@ export class KdbxXmlPullParser {
         let name: string;
         let attrPart = '';
         if (sp < 0) {
-            name = s.trim();
+            name = trimIfNeeded(s);
         } else {
-            name = s.substring(0, sp).trim();
-            attrPart = s.substring(sp + 1).trim();
+            name = trimIfNeeded(s.substring(0, sp));
+            attrPart = trimIfNeeded(s.substring(sp + 1));
         }
         const attrs = this.parseAttrs(attrPart);
-        this.eventQueue.push({ type: 'start', name, attrs });
+        this.handler.onStartElement(name, attrs);
+        this.statEvents++;
         if (selfClose) {
-            this.eventQueue.push({ type: 'end', name });
+            this.handler.onEndElement(name);
+            this.statEvents++;
         }
     }
 
     private parseAttrs(attrPart: string): Map<string, string> {
-        const attrs = new Map<string, string>();
         if (!attrPart) {
-            return attrs;
+            return EMPTY_ATTRS;
         }
+        const attrs = new Map<string, string>();
         let i = 0;
         const len = attrPart.length;
         while (i < len) {
-            while (i < len && (attrPart[i] === ' ' || attrPart[i] === '\t' || attrPart[i] === '\n' || attrPart[i] === '\r')) {
+            while (i < len) {
+                const c = attrPart.charCodeAt(i);
+                if (c !== 32 && c !== 9 && c !== 10 && c !== 13) {
+                    break;
+                }
                 i++;
             }
             if (i >= len) {
@@ -570,20 +620,24 @@ export class KdbxXmlPullParser {
             if (eq < 0) {
                 break;
             }
-            const name = attrPart.substring(i, eq).trim();
+            const name = trimIfNeeded(attrPart.substring(i, eq));
             i = eq + 1;
-            while (i < len && (attrPart[i] === ' ' || attrPart[i] === '\t')) {
+            while (i < len) {
+                const c = attrPart.charCodeAt(i);
+                if (c !== 32 && c !== 9) {
+                    break;
+                }
                 i++;
             }
             if (i >= len) {
                 break;
             }
-            const q = attrPart[i];
-            if (q !== '"' && q !== "'") {
+            const q = attrPart.charCodeAt(i);
+            if (q !== 34 /* '"' */ && q !== 39 /* '\'' */) {
                 break;
             }
             i++;
-            const close = attrPart.indexOf(q, i);
+            const close = attrPart.indexOf(String.fromCharCode(q), i);
             if (close < 0) {
                 break;
             }
@@ -1366,12 +1420,12 @@ export class KdbxModelBuilder implements XmlHandler {
  * 无需 DOM 树、无需单独 protectPlainValues 遍历。
  */
 export class KdbxStreamingXmlLoader {
-    static load(kdbx: Kdbx, ctx: KdbxContext, reader: ChunkReader): Promise<void> {
+    static load(kdbx: Kdbx, ctx: KdbxContext, reader: ChunkReader, progress?: XmlParseProgress): Promise<void> {
         const started = Date.now();
         const genPromise = KdbxStreamingXmlLoader.tryCreateSaltGenerator(kdbx);
         return genPromise.then((gen) => {
             const builder = new KdbxModelBuilder(kdbx, ctx, gen);
-            const parser = new KdbxXmlPullParser(reader, builder);
+            const parser = new KdbxXmlPullParser(reader, builder, progress);
             return parser.parse().then(() => {
                 const parseMs = Date.now() - started;
                 const hashStart = Date.now();

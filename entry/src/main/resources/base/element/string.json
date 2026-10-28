@@ -921,6 +921,10 @@
       "value": "Loading complete..."
     },
     {
+      "name": "opening_database",
+      "value": "Opening database..."
+    },
+    {
       "name": "select_database_file",
       "value": "Select database file"
     },
@@ -1359,6 +1363,14 @@
     {
       "name": "save_saving",
       "value": "Saving..."
+    },
+    {
+      "name": "save_preparing",
+      "value": "Preparing to save..."
+    },
+    {
+      "name": "reloading_database",
+      "value": "Reloading database..."
     },
     {
       "name": "refresh_success",
@@ -3585,20 +3597,8 @@
       "value": "Confirm"
     },
     {
-      "name": "import_wizard_detected_format",
-      "value": "Detected format: %s"
-    },
-    {
-      "name": "import_wizard_unknown_format",
-      "value": "Unknown source"
-    },
-    {
       "name": "import_wizard_total_rows",
       "value": "%d data rows"
-    },
-    {
-      "name": "import_wizard_encoding_label",
-      "value": "File encoding"
     },
     {
       "name": "import_wizard_encoding_auto",
@@ -3983,10 +3983,6 @@
     {
       "name": "import_format_generic_note",
       "value": "Unknown sources go through the column mapping wizard; import after mapping columns manually"
-    },
-    {
-      "name": "import_wizard_unknown_format_hint",
-      "value": "Any CSV is supported: map each column to a field in the \"Mapping\" step"
     },
     {
       "name": "import_success_with_format",
