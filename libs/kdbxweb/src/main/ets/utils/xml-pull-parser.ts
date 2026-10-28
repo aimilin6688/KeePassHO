@@ -340,8 +340,17 @@ export class KdbxXmlPullParser {
     private readonly reader: ChunkReader;
     private readonly handler: XmlHandler;
     private pending: string = '';
+    /** 扫描游标：extract 系列只前移 pos，不再对整段 remainder 反复 substring（每块 O(n²) → O(n)） */
+    private pos: number = 0;
     private eof: boolean = false;
     private eventQueue: XmlEvent[] = [];
+    /** dispatch 游标：替代 shift() 逐事件 O(n) 搬移 */
+    private eventPos: number = 0;
+    // 阶段耗时统计（定位主线程模型还原慢的热点）
+    private statReadMs: number = 0;
+    private statProcessMs: number = 0;
+    private statChunks: number = 0;
+    private statEvents: number = 0;
 
     constructor(reader: ChunkReader, handler: XmlHandler) {
         this.reader = reader;
@@ -349,19 +358,39 @@ export class KdbxXmlPullParser {
     }
 
     parse(): Promise<void> {
-        return this.fillAndProcess();
+        const started = Date.now();
+        return this.fillAndProcess().then(() => {
+            console.info(
+                'xml pull parse: total=' + (Date.now() - started) + 'ms' +
+                ', read=' + this.statReadMs + 'ms' +
+                ', tokenize+build=' + this.statProcessMs + 'ms' +
+                ', chunks=' + this.statChunks + ', events=' + this.statEvents
+            );
+        });
     }
 
     private fillAndProcess(): Promise<void> {
+        const readStart = Date.now();
         return this.reader.readNext().then((chunk) => {
+            this.statReadMs += Date.now() - readStart;
+            this.statChunks++;
             if (chunk === null) {
                 this.eof = true;
                 this.flushRemaining();
             } else {
+                // 每块至多一次压缩：丢弃已消费前缀后追加新块
+                if (this.pos > 0) {
+                    this.pending = this.pos >= this.pending.length
+                        ? ''
+                        : this.pending.substring(this.pos);
+                    this.pos = 0;
+                }
                 this.pending += chunk;
             }
+            const processStart = Date.now();
             this.extract();
             this.dispatch();
+            this.statProcessMs += Date.now() - processStart;
             if (this.eof) {
                 return Promise.resolve();
             }
@@ -370,8 +399,10 @@ export class KdbxXmlPullParser {
     }
 
     private dispatch(): void {
-        while (this.eventQueue.length > 0) {
-            const ev = this.eventQueue.shift()!;
+        while (this.eventPos < this.eventQueue.length) {
+            const ev = this.eventQueue[this.eventPos];
+            this.eventPos++;
+            this.statEvents++;
             if (ev.type === 'start') {
                 this.handler.onStartElement(ev.name, ev.attrs);
             } else if (ev.type === 'end') {
@@ -380,21 +411,24 @@ export class KdbxXmlPullParser {
                 this.handler.onText(ev.text);
             }
         }
+        this.eventQueue = [];
+        this.eventPos = 0;
     }
 
     private flushRemaining(): void {
-        if (this.pending.length > 0) {
-            const text = decodeEntities(this.pending);
+        if (this.pos < this.pending.length) {
+            const text = decodeEntities(this.pending.substring(this.pos));
             if (text.length > 0) {
                 this.eventQueue.push({ type: 'text', text });
             }
-            this.pending = '';
         }
+        this.pending = '';
+        this.pos = 0;
     }
 
     private extract(): void {
-        while (this.pending.length > 0) {
-            if (this.pending[0] === '<') {
+        while (this.pos < this.pending.length) {
+            if (this.pending[this.pos] === '<') {
                 if (!this.extractMarkup()) {
                     return;
                 }
@@ -407,72 +441,73 @@ export class KdbxXmlPullParser {
     }
 
     private extractText(): boolean {
-        const lt = this.pending.indexOf('<');
+        const lt = this.pending.indexOf('<', this.pos);
         if (lt < 0) {
             if (this.eof) {
-                const text = decodeEntities(this.pending);
+                const text = decodeEntities(this.pending.substring(this.pos));
                 if (text.length > 0) {
                     this.eventQueue.push({ type: 'text', text });
                 }
-                this.pending = '';
+                this.pos = this.pending.length;
                 return true;
             }
+            // 无 '<' 且未 EOF：文本跨块，保留 pos 等下一块拼接后重扫
             return false;
         }
-        if (lt > 0) {
-            const raw = this.pending.substring(0, lt);
+        if (lt > this.pos) {
+            const raw = this.pending.substring(this.pos, lt);
             const text = decodeEntities(raw);
             if (text.length > 0) {
                 this.eventQueue.push({ type: 'text', text });
             }
-            this.pending = this.pending.substring(lt);
         }
+        this.pos = lt;
         return true;
     }
 
     private extractMarkup(): boolean {
         const p = this.pending;
-        if (p.startsWith('<!--')) {
-            const end = p.indexOf('-->');
+        if (p.startsWith('<!--', this.pos)) {
+            const end = p.indexOf('-->', this.pos);
             if (end < 0) {
                 return false;
             }
-            this.pending = p.substring(end + 3);
+            this.pos = end + 3;
             return true;
         }
-        if (p.startsWith('<![CDATA[')) {
-            const end = p.indexOf(']]>');
+        if (p.startsWith('<![CDATA[', this.pos)) {
+            const end = p.indexOf(']]>', this.pos);
             if (end < 0) {
                 return false;
             }
-            const content = p.substring(9, end);
+            const content = p.substring(this.pos + 9, end);
             if (content.length > 0) {
                 this.eventQueue.push({ type: 'text', text: content });
             }
-            this.pending = p.substring(end + 3);
+            this.pos = end + 3;
             return true;
         }
-        if (p.startsWith('<?')) {
-            const end = p.indexOf('?>');
+        if (p.startsWith('<?', this.pos)) {
+            const end = p.indexOf('?>', this.pos);
             if (end < 0) {
                 return false;
             }
-            this.pending = p.substring(end + 2);
+            this.pos = end + 2;
             return true;
         }
-        const gt = this.findTagEnd(p);
+        const gt = this.findTagEnd(p, this.pos);
         if (gt < 0) {
             return false;
         }
-        const tagStr = p.substring(0, gt + 1);
-        this.pending = p.substring(gt + 1);
+        const tagStr = p.substring(this.pos, gt + 1);
+        this.pos = gt + 1;
         this.parseTag(tagStr);
         return true;
     }
 
-    private findTagEnd(s: string): number {
+    private findTagEnd(s: string, start: number): number {
         let inQuote = '';
-        for (let i = 1; i < s.length; i++) {
+        for (let i = start + 1; i < s.length; i++) {
             const c = s[i];
             if (inQuote) {
                 if (c === inQuote) {
@@ -1332,11 +1367,14 @@ export class KdbxModelBuilder implements XmlHandler {
  */
 export class KdbxStreamingXmlLoader {
     static load(kdbx: Kdbx, ctx: KdbxContext, reader: ChunkReader): Promise<void> {
+        const started = Date.now();
         const genPromise = KdbxStreamingXmlLoader.tryCreateSaltGenerator(kdbx);
         return genPromise.then((gen) => {
             const builder = new KdbxModelBuilder(kdbx, ctx, gen);
             const parser = new KdbxXmlPullParser(reader, builder);
             return parser.parse().then(() => {
+                const parseMs = Date.now() - started;
+                const hashStart = Date.now();
                 return kdbx.binaries.computeHashes().then(() => {
                     const pending = builder.pendingEntryBinaries;
                     for (let i = 0; i < pending.length; i++) {
@@ -1346,6 +1384,11 @@ export class KdbxStreamingXmlLoader {
                             p.entry.binaries.set(p.key, found);
                         }
                     }
+                    console.info(
+                        'streaming xml loader: parse=' + parseMs +
+                        'ms, computeHashes=' + (Date.now() - hashStart) +
+                        'ms, pendingRefs=' + pending.length
+                    );
                 });
             });
         });

@@ -402,6 +402,8 @@ export class KdbxUtils {
     if (message.m0Path) {
       const startTime = Date.now();
       const reader = await SessionFileService.openUnwrapReader(message.m0Path);
+      hilog.info(DOMAIN, TAG, 'open unwrap reader: %{public}d ms, streaming=%{public}s',
+        Date.now() - startTime, reader.isStreaming);
       try {
         let kdbx: Kdbx;
         if (reader.isStreaming) {

@@ -376,6 +376,7 @@ export class KdbxSnapshot {
         kdbx.binaries.store = options?.attachmentStore;
         const ctx = new KdbxContext({ kdbx });
         return kdbx.credentials.ready.then(() => {
+            const started = Date.now();
             return KdbxSnapshot.readExact(reader, V3_FIXED_HEADER_LENGTH).then((fixedBytes) => {
                 const fixedView = new DataView(arrayToBuffer(fixedBytes));
                 if (
@@ -400,18 +401,33 @@ export class KdbxSnapshot {
                         `container xml ${xmlLength} exceeds limit ${options.maxDecompressedBytes}`
                     );
                 }
+                console.info(
+                    'v3 restore stage: fixed header=' + (Date.now() - started) +
+                    'ms, xmlLength=' + xmlLength + ', poolCount=' + poolCount
+                );
+                const headerStart = Date.now();
                 return KdbxSnapshot.readExact(reader, headerLength).then((headerBytes) => {
                     kdbx.header = KdbxHeader.read(new BinaryStream(arrayToBuffer(headerBytes)), ctx);
+                    console.info('v3 restore stage: header=' + (Date.now() - headerStart) + 'ms');
                     return KdbxSnapshot.readExact(reader, innerInfoLength).then((innerBytes) => {
                         if (rawXml) {
                             KdbxSnapshot.applyInnerInfo(kdbx, innerBytes);
                         }
+                        const poolStart = Date.now();
                         return KdbxSnapshot.readPoolFromReader(reader, poolCount,
                             options?.attachmentStore).then((pool) => {
+                            console.info(
+                                'v3 restore stage: pool=' + (Date.now() - poolStart) +
+                                'ms, entries=' + pool.length
+                            );
                             kdbx.binaries.importPool(pool);
                             const chunkReader = new SequentialReaderChunkReader(reader, xmlLength);
                             return KdbxStreamingXmlLoader.load(kdbx, ctx, chunkReader).then(() => {
                                 kdbx.xml = undefined;
+                                console.info(
+                                    'v3 restore total: ' + (Date.now() - started) +
+                                    'ms, xmlLength=' + xmlLength
+                                );
                                 return kdbx;
                             });
                         });
