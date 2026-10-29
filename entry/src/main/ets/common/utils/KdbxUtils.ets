@@ -1102,35 +1102,80 @@ export class KdbxUtils {
   }
 
   /**
-   * 批量创建 TAN 条目（对齐 KeePass TanWizardForm.AddTan）：
-   * Title 固定 '<TAN>'，UserName 存序号（0 视为无序号不写入），Password 存 TAN 明文（保护字段）。
+   * 按字符集字面量切分 TAN 文本（对齐 KeePass TanWizardForm.ParseTans 的逐字符 IndexOf 匹配）。
+   * 不使用正则：字符集为字面量字符列表，天然免疫正则元字符（\ ] ^ 等）注入导致的解析错乱或崩溃。
+   * @param text 待切分文本
+   * @param charset 允许的字符集合（字面量字符；空集合返回空数组）
+   * @returns 非空 TAN 片段（连续分隔符不产生空片段）
+   */
+  public static splitTanText(text: string, charset: string): Array<string> {
+    const result: Array<string> = [];
+    if (!text || !charset) {
+      return result;
+    }
+    const allowed: Set<string> = new Set<string>();
+    for (let i = 0; i < charset.length; i++) {
+      allowed.add(charset.charAt(i));
+    }
+    let current: Array<string> = [];
+    for (let i = 0; i < text.length; i++) {
+      const ch = text.charAt(i);
+      if (allowed.has(ch)) {
+        current.push(ch);
+      } else if (current.length > 0) {
+        result.push(current.join(''));
+        current = [];
+      }
+    }
+    if (current.length > 0) {
+      result.push(current.join(''));
+    }
+    return result;
+  }
+
+  /**
+   * 批量创建 TAN 条目（对齐 KeePass TanWizardForm.AddTan）。
+   * 经 KdbxEntry.create 创建：随机 UUID、完整 times（creationTime/expires=false 等）、
+   * parentGroup 关联与默认字段一应俱全；字段保护跟随库 memoryProtection 配置
+   * （对齐 KeePass ImportUtil.Add 按库配置保护字段的语义）。
+   * Title 固定 '<TAN>'，Password 存 TAN 文本；
+   * numberTans 为 true 时 UserName 存连续序号（自 startIndex 起含，0 也是合法序号，对齐 KeePass），
+   * 为 false 时整批不编号（UserName 置空）。
+   * @param db 目标数据库（提供 meta 与字段保护配置）
    * @param group 目标分组
    * @param tans TAN 文本片段（空片段跳过，不占序号）
-   * @param startIndex 起始序号（含）
+   * @param numberTans 是否连续编号
+   * @param startIndex 起始序号（含，>= 0）
    * @returns 实际创建条数
    */
-  public static addTanEntries(group: KdbxGroup, tans: Array<string>, startIndex: number): number {
+  public static addTanEntries(db: Kdbx, group: KdbxGroup, tans: Array<string>,
+    numberTans: boolean, startIndex: number): number {
     let index = startIndex;
+    let created = 0;
+    const memoryProtection = db.meta.memoryProtection;
     for (const tan of tans) {
       if (!tan) {
         continue;
       }
-      const entry = new KdbxEntry();
-      entry.fields.set(KdbxUtils.FIELD_TITLE, KdbxUtils.TAN_TITLE);
-      if (index > 0) {
-        entry.fields.set(KdbxUtils.FIELD_USERNAME, String(index));
+      const entry = KdbxEntry.create(db.meta, group);
+      entry.setField(KdbxUtils.FIELD_TITLE, KdbxUtils.TAN_TITLE, memoryProtection.title === true);
+      entry.setField(KdbxUtils.FIELD_PASSWORD, tan, memoryProtection.password === true);
+      entry.setField(KdbxUtils.FIELD_USERNAME,
+        numberTans ? String(index) : '', memoryProtection.userName === true);
+      if (numberTans) {
+        index++;
       }
-      entry.fields.set(KdbxUtils.FIELD_PASSWORD, ProtectedValue.fromString(tan));
-      entry.times.update();
       group.entries.push(entry);
-      index++;
+      created++;
     }
-    return index - startIndex;
+    return created;
   }
 
   /**
-   * TAN 条目"使用后过期"（对齐 KeePass EntryUtil.ExpireTanEntryIfOption）：
-   * 开关关闭或非 TAN 条目不变更；否则先推入历史快照再置过期（expires=true、expiryTime=当前时间）。
+   * TAN 条目"使用后过期"（对齐 KeePass EntryUtil.ExpireTanEntryIfOption：开关关闭或非 TAN 条目
+   * 不变更；开启时每次使用都将过期时间刷新为当前时间）。
+   * 与 KeePass 的差异（本项目设计决策）：首次由未过期→过期时先推入历史快照以支持回滚
+   * （KeePass 官方不推历史）；已过期条目重复使用仅刷新时间，不重复推历史（避免历史无限增长）。
    * @param entry 待过期条目
    * @param expiresOnUse "TAN 使用后过期"设置开关
    * @returns 是否发生了变更
@@ -1139,7 +1184,9 @@ export class KdbxUtils {
     if (!expiresOnUse || !KdbxUtils.isTanEntry(entry)) {
       return false;
     }
-    entry.pushHistory();
+    if (entry.times.expires !== true) {
+      entry.pushHistory();
+    }
     entry.times.expires = true;
     entry.times.expiryTime = new Date();
     entry.times.update();

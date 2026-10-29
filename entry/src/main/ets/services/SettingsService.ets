@@ -98,6 +98,11 @@ export class SettingsService {
   // TAN 使用后过期（P2-4 M3）：复制 TAN 密码后自动置过期，对齐 KeePass Program.Config.Security.TanExpiresOnUse
   public static readonly KEY_SECURITY_TAN_EXPIRES_ON_USE = "Security_tan_expires_on_use";
   public static readonly KEY_SECURITY_TAN_EXPIRES_ON_USE_DEFAULT = true;
+  // TAN 向导字符集（P2-4 M3）：字面量字符列表（非正则），对齐 KeePass Program.Config.Defaults.TanCharacters，
+  // 修改后持久化（对齐 KeePass OnFormClosed 写回）
+  public static readonly KEY_SECURITY_TAN_CHARSET = "Security_tan_charset";
+  public static readonly KEY_SECURITY_TAN_CHARSET_DEFAULT =
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-";
 
   // --------------- APP 设置信息 ---------------------
   // 支持弹框

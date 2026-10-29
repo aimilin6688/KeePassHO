@@ -1,10 +1,12 @@
 import { ResourceManager, UIUtils, DialogWindowHelper } from '../common/utils';
+import { KdbxUtils } from '../common/utils/KdbxUtils';
+import { SettingsService } from '../services/SettingsService';
 
 /**
- * TAN 批量添加向导（P2-4 M3，对齐 KeePass TanWizardForm）：
- * - TAN 文本：多行粘贴，按"字符集之外的字符"切分为多个 TAN
- * - 字符集：默认 A-Za-z0-9-（KeePass 默认值）
- * - 起始序号：写入 UserName 字段，默认 1
+ * TAN 批量添加向导（对齐 KeePass TanWizardForm）：
+ * - TAN 文本：多行粘贴，按"字符集字面量之外的字符"切分为多个 TAN（逐字符匹配，无正则，免疫元字符注入）
+ * - 字符集：字面量字符列表，默认 KeePass TanCharacters（展开的字面量），修改后持久化
+ * - 连续编号：开关控制是否写 UserName 序号（对齐 KeePass "Number TANs" 复选框），起始序号 [0, 65535]
  * - 实时预览将创建的 TAN 数量
  */
 @CustomDialog
@@ -12,12 +14,13 @@ export struct TanWizardDialog {
   @State tanText: string = '';
   @State charset: string = '';
   @State startIndexText: string = '1';
+  @State numberTans: boolean = true;
   @State tanCount: number = 0;
   @State dialogWidth: string | number = '100%';
 
   controller: CustomDialogController
   private windowHelper: DialogWindowHelper = new DialogWindowHelper();
-  onConfirm: (tans: Array<string>, startIndex: number) => void = () => {
+  onConfirm: (tans: Array<string>, numberTans: boolean, startIndex: number) => void = () => {
   }
   onCancel: () => void = () => {
   }
@@ -28,7 +31,8 @@ export struct TanWizardDialog {
       this.updateDialogWidth();
     });
     this.updateDialogWidth();
-    this.charset = ResourceManager.getString($r('app.string.tan_wizard_charset_default'));
+    this.charset = SettingsService.getSync(SettingsService.KEY_SECURITY_TAN_CHARSET,
+      SettingsService.KEY_SECURITY_TAN_CHARSET_DEFAULT);
     this.refreshPreview();
   }
 
@@ -45,26 +49,34 @@ export struct TanWizardDialog {
   }
 
   /**
-   * 按字符集解析 TAN 片段（字符集之外的字符作为分隔符，对齐 KeePass TanWizardForm）
+   * 按字符集解析 TAN 片段（字面量逐字符匹配，对齐 KeePass TanWizardForm.ParseTans）
    */
   private parseTans(): Array<string> {
-    const charset = this.charset.trim();
-    if (!charset || !this.tanText) {
-      return [];
-    }
-    const separator = new RegExp('[^' + charset + ']+', 'g');
-    return this.tanText.split(separator).filter((tan: string) => tan.length > 0);
+    return KdbxUtils.splitTanText(this.tanText, this.charset.trim());
   }
 
   /**
-   * 解析起始序号（非法输入回退 1）
+   * 解析起始序号（对齐 KeePass 数值控件 [0, 65535] 边界；非法输入回退 0）
    */
   private parseStartIndex(): number {
     const parsed = parseInt(this.startIndexText, 10);
     if (isNaN(parsed) || parsed < 0) {
-      return 1;
+      return 0;
     }
-    return parsed;
+    return Math.min(parsed, 65535);
+  }
+
+  /**
+   * 预览/错误提示文案
+   */
+  private getPreviewText(): Resource | string {
+    if (this.tanCount <= 0) {
+      return $r('app.string.tan_wizard_empty_error');
+    }
+    if (this.numberTans) {
+      return ResourceManager.getString($r('app.string.tan_wizard_preview'), this.tanCount, this.parseStartIndex());
+    }
+    return ResourceManager.getString($r('app.string.tan_wizard_preview_no_index'), this.tanCount);
   }
 
   /**
@@ -147,19 +159,36 @@ export struct TanWizardDialog {
               .borderRadius(12)
               .onChange((value: string) => {
                 this.charset = value.trim();
+                // 持久化字符集（对齐 KeePass OnFormClosed 写回 TanCharacters）
+                SettingsService.put(SettingsService.KEY_SECURITY_TAN_CHARSET, this.charset).catch(() => {
+                });
                 this.refreshPreview();
               })
           }
           .width('100%')
           .margin({ bottom: 16 })
 
-          // 起始序号
+          // 连续编号开关 + 起始序号
           Column() {
+            Row() {
+              Text($r('app.string.tan_wizard_number_tans_label'))
+                .fontSize(14)
+                .fontColor($r("app.color.text_secondary"))
+                .layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.numberTans })
+                .selectedColor('#007DFF')
+                .switchPointColor('#FFFFFF')
+                .onChange((isOn: boolean) => {
+                  this.numberTans = isOn;
+                })
+            }
+            .width('100%')
+
             Text($r('app.string.tan_wizard_start_index_label'))
               .fontSize(14)
               .fontColor($r("app.color.text_secondary"))
               .width('100%')
-              .margin({ bottom: 8 })
+              .margin({ top: 12, bottom: 8 })
             TextInput({ text: this.startIndexText })
               .width('100%')
               .height(48)
@@ -168,6 +197,8 @@ export struct TanWizardDialog {
               .backgroundColor($r("app.color.card_bg"))
               .borderRadius(12)
               .type(InputType.Number)
+              .enabled(this.numberTans)
+              .opacity(this.numberTans ? 1 : 0.4)
               .onChange((value: string) => {
                 this.startIndexText = value.trim();
               })
@@ -175,9 +206,7 @@ export struct TanWizardDialog {
           .width('100%')
 
           // 预览 / 错误提示
-          Text(this.tanCount > 0
-            ? ResourceManager.getString($r('app.string.tan_wizard_preview'), this.tanCount, this.parseStartIndex())
-            : $r('app.string.tan_wizard_empty_error'))
+          Text(this.getPreviewText())
             .fontSize(14)
             .fontColor(this.tanCount > 0 ? $r("app.color.text_secondary") : $r("app.color.error"))
             .width('100%')
@@ -215,7 +244,7 @@ export struct TanWizardDialog {
               return;
             }
             this.controller.close()
-            this.onConfirm(tans, this.parseStartIndex())
+            this.onConfirm(tans, this.numberTans, this.parseStartIndex())
           })
           .backgroundColor(this.tanCount > 0 ? $r("app.color.button_bg_blue") : $r("app.color.button_bg_disabled"))
           .fontColor($r('app.color.button_text'))

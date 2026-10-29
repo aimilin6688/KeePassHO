@@ -11,9 +11,7 @@ import { FileService } from '../services/FileService';
 import { UIUtils } from '@kit.ArkUI';
 import { ImageViewerDialog } from './ImageViewerDialog';
 import { TotpQrDialog } from './TotpQrDialog';
-import { EventBus } from '../services/EventBus';
-import KdbxSaveService from '../services/kdbx/KdbxSaveService';
-import { ToastSaveDatabaseCallback } from '../workers/callback/ToastSaveDatabaseCallback';
+import { TanService } from '../services/TanService';
 
 /**
  * 构建字段项
@@ -134,23 +132,14 @@ export struct EntryViewFieldItem {
   }
 
   /**
-   * 复制 TAN 密码后按设置将条目置为过期（P2-4 M3，对齐 KeePass ExpireTanEntryIfOption）
+   * 复制 TAN 密码后按设置将条目置为过期（P2-4 M3，统一走 TanService）
    */
   private expireTanEntryAfterCopy(): void {
     const entry = this.entry;
-    if (!entry || this.field.key !== KdbxUtils.FIELD_PASSWORD || !KdbxUtils.isTanEntry(entry)) {
+    if (!entry || this.field.key !== KdbxUtils.FIELD_PASSWORD) {
       return;
     }
-    const expiresOnUse = SettingsService.getSync(SettingsService.KEY_SECURITY_TAN_EXPIRES_ON_USE,
-      SettingsService.KEY_SECURITY_TAN_EXPIRES_ON_USE_DEFAULT);
-    if (!KdbxUtils.expireTanEntryOnUse(entry, expiresOnUse)) {
-      return;
-    }
-    KdbxSaveService.saveDatabaseFromUi(ToastSaveDatabaseCallback.wrap({
-      onSuccess: () => {
-        EventBus.emit<void>(EventBus.DATABASE_UPDATE);
-      }
-    }));
+    TanService.expireTanEntryAfterCopy(entry);
   }
 
   /**

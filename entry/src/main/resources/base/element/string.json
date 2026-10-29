@@ -193,8 +193,8 @@
       "value": "TAN character set"
     },
     {
-      "name": "tan_wizard_charset_default",
-      "value": "A-Za-z0-9-"
+      "name": "tan_wizard_number_tans_label",
+      "value": "Number TANs consecutively"
     },
     {
       "name": "tan_wizard_start_index_label",
@@ -203,6 +203,10 @@
     {
       "name": "tan_wizard_preview",
       "value": "Will create %d TAN(s), starting from index %d"
+    },
+    {
+      "name": "tan_wizard_preview_no_index",
+      "value": "Will create %d TAN(s)"
     },
     {
       "name": "tan_wizard_empty_error",

@@ -1,9 +1,21 @@
 /**
  * 可拖拽悬浮按钮组组件
- * 封装：展开/收起按钮组（添加分组/添加条目/从模板创建/TOTP/主按钮）、拖拽手势与边界钳制
+ * 封装：展开/收起按钮组（添加分组/添加条目/从模板创建/添加TAN/TOTP/主按钮）、拖拽手势与边界钳制
  * 坐标通过 AppStorage('containerX'/'containerY') 持久化，与 DatabaseView 各自 @StorageLink 保持同步
  * 可移动边界 maxX/maxY 由父组件计算后传入
  */
+
+/** 展开菜单按钮高度 */
+const MENU_ITEM_HEIGHT: number = 40;
+/** 展开菜单按钮顶部间距 */
+const MENU_ITEM_TOP: number = 4;
+/** 展开菜单按钮底部间距 */
+const MENU_ITEM_BOTTOM: number = 8;
+/** 展开菜单首项顶部间距（比常规项多出的部分计入展开高度） */
+const MENU_FIRST_TOP: number = 12;
+/** 展开菜单可见按钮数（添加分组/添加条目/从模板创建/添加 TAN） */
+const MENU_ITEM_COUNT: number = 4;
+
 @Component
 export struct DraggableFabCluster {
   /** 容器X坐标（AppStorage 持久化） */
@@ -42,6 +54,14 @@ export struct DraggableFabCluster {
   private oldContainerX: number = 0; // 拖拽起始X坐标
   private oldContainerY: number = 0; // 拖拽起始Y坐标
 
+  /**
+   * 展开态高度：按菜单项数与间距常量计算，新增菜单项无需再手工调整魔法数字
+   */
+  private getExpandedMenuHeight(): number {
+    return MENU_ITEM_COUNT * (MENU_ITEM_HEIGHT + MENU_ITEM_TOP + MENU_ITEM_BOTTOM)
+      + (MENU_FIRST_TOP - MENU_ITEM_TOP);
+  }
+
   build() {
     Column() {
       // 添加分组按钮
@@ -61,7 +81,7 @@ export struct DraggableFabCluster {
       .height(40)
       .borderRadius(20)
       .backgroundColor($r("app.color.button_bg_blue"))
-      .margin({ bottom: 8, top: 12 })
+      .margin({ bottom: MENU_ITEM_BOTTOM, top: MENU_FIRST_TOP })
       .enabled(!this.isLoading)
       .visibility(this.showAddButtons ? Visibility.Visible : Visibility.None)
       .id('btn_add_group')
@@ -87,7 +107,7 @@ export struct DraggableFabCluster {
       .height(40)
       .borderRadius(20)
       .backgroundColor($r("app.color.button_bg_blue"))
-      .margin({ bottom: 8, top: 4 })
+      .margin({ bottom: MENU_ITEM_BOTTOM, top: MENU_ITEM_TOP })
       .enabled(!this.isLoading)
       .visibility(this.showAddButtons ? Visibility.Visible : Visibility.None)
       .id('btn_add_entry')
@@ -113,7 +133,7 @@ export struct DraggableFabCluster {
       .height(40)
       .borderRadius(20)
       .backgroundColor($r("app.color.button_bg_blue"))
-      .margin({ bottom: 8, top: 4 })
+      .margin({ bottom: MENU_ITEM_BOTTOM, top: MENU_ITEM_TOP })
       .enabled(!this.isLoading)
       .visibility(this.showAddButtons ? Visibility.Visible : Visibility.None)
       .onClick(() => {
@@ -138,7 +158,7 @@ export struct DraggableFabCluster {
       .height(40)
       .borderRadius(20)
       .backgroundColor($r("app.color.button_bg_blue"))
-      .margin({ bottom: 8, top: 4 })
+      .margin({ bottom: MENU_ITEM_BOTTOM, top: MENU_ITEM_TOP })
       .enabled(!this.isLoading)
       .visibility(this.showAddButtons ? Visibility.Visible : Visibility.None)
       .onClick(() => {
@@ -185,7 +205,7 @@ export struct DraggableFabCluster {
       })
     }
     .width(this.containerWidth)
-    .height(this.showAddButtons ? 244 : this.containerHeight)
+    .height(this.showAddButtons ? this.getExpandedMenuHeight() : this.containerHeight)
     .visibility(this.visible ? Visibility.Visible : Visibility.None)
     .zIndex(999)
     .gesture(

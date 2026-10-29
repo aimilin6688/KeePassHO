@@ -379,39 +379,49 @@ public static getTanIndex(entry: KdbxEntry): string {
 | 项 | 控件 | 默认值 |
 |---|---|---|
 | TAN 文本（多行粘贴框） | TextArea | 空 |
-| 分隔字符集 | TextInput | `A-Za-z0-9-`（KeePass 默认 `TanCharacters`，AceDefaults.cs:96） |
-| 起始序号 | TextInput(数字) | 1 |
-| 预览计数 | 文本 | 实时显示"将创建 N 个 TAN" |
+| 分隔字符集 | TextInput | KeePass 默认 `TanCharacters` 展开字面量（AceDefaults.cs:96），经 `SettingsService.KEY_SECURITY_TAN_CHARSET` 持久化，下次打开回填 |
+| 连续编号（Number TANs） | Toggle | 开（对齐 KeePass 向导的 Number TANs 复选项，本项目默认开以延续既有 UX；KeePass 官方默认关） |
+| 起始序号 | TextInput(数字) | 1；编号关闭时禁用；取值范围 [0, 65535]（非法输入回退 0，对齐 KeePass NumericUpDown；**0 为合法序号**） |
+| 预览计数 | 文本 | 实时显示"将创建 N 个 TAN（序号 X…Y）"（编号关闭时显示"将创建 N 个 TAN"） |
 
-**切分逻辑**：将粘贴文本按"非字符集字符"切分为连续片段序列（等价 KeePass `TanWizardForm` 解析，TanWizardForm.cs:105-127），正则 `[^A-Za-z0-9-]+` 分割（字符集可自定义时动态构建，注意 ArkTS 中 `new RegExp` 转义）。
+**切分逻辑**（`KdbxUtils.splitTanText`）：按"字符集字面量"逐字符匹配切分连续片段（等价 KeePass `TanWizardForm.ParseTans` 的逐字符 `IndexOf`，TanWizardForm.cs:105-127）。**不用正则**——字符集是字面量字符集合，天然免疫正则元字符（`\`、`]`、`^` 等）导致的解析错乱或 `new RegExp` 语法错误崩溃。
 
-**创建逻辑**（KdbxUtils 新增）：
+**创建逻辑**（KdbxUtils，签名含 `db` 以读取 meta/字段保护配置）：
 
 ```typescript
 /**
  * 批量创建 TAN 条目（对齐 TanWizardForm.AddTan，TanWizardForm.cs:129-144）
+ * 经 KdbxEntry.create 创建：随机 UUID、完整 times、parentGroup 关联；
+ * 字段保护跟随 db.meta.memoryProtection（对齐 KeePass ImportUtil.Add）。
+ * numberTans 为 true 时 UserName 存连续序号（0 合法）；false 时整批不编号。
  * @returns 实际创建的条目数
  */
-public static addTanEntries(group: KdbxGroup, tans: string[],
-  startIndex: number): number {
+public static addTanEntries(db: Kdbx, group: KdbxGroup, tans: Array<string>,
+  numberTans: boolean, startIndex: number): number {
   let index = startIndex;
+  let created = 0;
+  const memoryProtection = db.meta.memoryProtection;
   for (const tan of tans) {
     if (!tan) {
       continue;
     }
-    const entry = new KdbxEntry();
-    KdbxUtils.setFieldValue(entry, KdbxUtils.FIELD_TITLE, KdbxUtils.TAN_TITLE);
-    KdbxUtils.setFieldValue(entry, KdbxUtils.FIELD_PASSWORD, tan); // 明文字段
-    KdbxUtils.setFieldValue(entry, KdbxUtils.FIELD_USERNAME,
-      index > 0 ? String(index) : '');
-    group.entries.push(entry);   // 或走 Kdbx 现有 addEntry 语义
-    index++;
+    const entry = KdbxEntry.create(db.meta, group);
+    entry.setField(KdbxUtils.FIELD_TITLE, KdbxUtils.TAN_TITLE,
+      memoryProtection.title === true);
+    entry.setField(KdbxUtils.FIELD_PASSWORD, tan, memoryProtection.password === true);
+    entry.setField(KdbxUtils.FIELD_USERNAME,
+      numberTans ? String(index) : '', memoryProtection.userName === true);
+    if (numberTans) {
+      index++;
+    }
+    group.entries.push(entry);
+    created++;
   }
-  return index - startIndex;
+  return created;
 }
 ```
 
-> 字段保护遵循库的 MemoryProtection 配置（kdbxweb 序列化时自动按 meta.memoryProtection 落盘），与 KeePass 行为一致。
+> 必须走 `KdbxEntry.create` 而非 `new KdbxEntry()`：后者 UUID 为全零、无 parentGroup、times 不完整，多条创建时 `Kdbx.getObjectMap()` 会因 UUID 重复抛 MergeError（merge/保存冲突路径崩溃）。
 
 **入口**：DatabaseView 顶部"+"菜单（现有新建条目/分组菜单）新增"**添加 TAN**"，仅在存在当前分组时可用；创建成功后触发保存并刷新列表。
 
@@ -422,39 +432,41 @@ public static addTanEntries(group: KdbxGroup, tans: string[],
 **设置项**（SettingsService，遵循 `KEY_*` + `*_DEFAULT` 约定）：
 
 ```typescript
-public static readonly KEY_TAN_EXPIRES_ON_USE = 'tanExpiresOnUse';
-public static readonly TAN_EXPIRES_ON_USE_DEFAULT = true;   // KeePass 默认 true
+public static readonly KEY_SECURITY_TAN_EXPIRES_ON_USE = 'Security_tan_expires_on_use';
+public static readonly KEY_SECURITY_TAN_EXPIRES_ON_USE_DEFAULT = true;   // KeePass 默认 true
 ```
 
 设置页新增开关"TAN 使用后过期"（建议放 设置 → 安全 或通用行为分组，具体随现有设置信息架构）。
 
-**核心逻辑**（KdbxUtils 新增，对齐 `EntryUtil.ExpireTanEntryIfOption`，EntryUtil.cs:749-765）：
+**核心逻辑**（KdbxUtils，对齐 `EntryUtil.ExpireTanEntryIfOption`，EntryUtil.cs:749-765）：
 
 ```typescript
 /**
  * TAN 条目用后过期。返回是否发生了变更（调用方据此触发保存与 UI 刷新）
+ * 与 KeePass 的差异（设计决策）：首次未过期→过期时先推入历史快照支持回滚
+ * （KeePass 官方不推历史）；已过期条目重复使用仅刷新过期时间，不重复推历史。
  */
 public static expireTanEntryOnUse(entry: KdbxEntry,
   expiresOnUse: boolean): boolean {
   if (!expiresOnUse || !KdbxUtils.isTanEntry(entry)) {
     return false;
   }
-  // 变更前推入历史（保持与其他字段修改一致的可回滚性，EntryEdit.pushEntryToHistory 模式）
-  entry.pushHistory();
+  if (entry.times.expires !== true) {
+    entry.pushHistory();
+  }
   entry.times.expires = true;
   entry.times.expiryTime = new Date();
-  entry.times.lastAccessTime = new Date();
-  entry.touch?.();   // 若 fork 提供 touch 则调用
+  entry.times.update();
   return true;
 }
 ```
 
-**触发点**（调用方统一模式：复制动作成功后调用，变更则触发保存 + 列表刷新）：
+**统一触发入口**（新增 `services/TanService.ets`）：`TanService.expireTanEntryAfterCopy(entry)` 封装"isTanEntry 判定 → 读设置 → expireTanEntryOnUse → `KdbxSaveService.saveDatabaseFromUi` 保存 → 发 `EventBus.DATABASE_UPDATE` 刷新列表"全链路，各触发点统一调用，避免逻辑重复：
 
 | 触发点 | 位置 | 说明 |
 |---|---|---|
-| 列表条目"复制密码" | DatabaseView.ets:1144 `copyPassword()` | 复制后调用；设置开启且为 TAN → 过期 + `KdbxSaveService` 保存 + 列表刷新（出现删除线） |
-| 详情页复制密码字段 | EntryView.ets 密码字段复制动作 | 同上 |
+| 列表条目"复制密码" | DatabaseView.ets `copyPassword()` | 复制后调用 `TanService.expireTanEntryAfterCopy`；设置开启且为 TAN → 过期 + 保存 + 列表刷新（出现删除线） |
+| 详情页复制密码字段 | EntryViewFieldItem.ets | 同上（经 TanService 统一入口） |
 | 通知栏"复制密码"按钮 | SessionNotificationService.ets | **本期不做**（通知栏复制为后台动作，过期后通知交互复杂，列为后续增强；文档明确记录） |
 
 **过期后渲染**：沿用现有过期渲染（删除线 + `C45_Expired` 图标，DatabaseView.ets:2485-2514），无需新增代码；KeePass 亦无 TAN 专属过期样式。
@@ -541,9 +553,9 @@ fork 将 Group 颜色存于 Group `CustomData` 的 `fgColor`/`bgColor` 键（kdb
 
 | 项 | 值 | 位置 |
 |---|---|---|
-| 设置键 | `SettingsService.KEY_TAN_EXPIRES_ON_USE`，默认 `true` | `SettingsService.ets` |
+| 设置键 | `SettingsService.KEY_SECURITY_TAN_EXPIRES_ON_USE`（默认 `true`）、`KEY_SECURITY_TAN_CHARSET`（默认 KeePass `TanCharacters` 展开字面量） | `SettingsService.ets` |
 | 设置 UI | 开关"TAN 使用后过期"（zh/en） | 设置页（安全或行为分组） |
-| 新增文案 | TAN 向导（标题/输入提示/预览/确认）、"恢复到原位置"及结果 Toast、详情页 TAN 标题格式 | `resources/base/element/string.json` + `zh_CN`/`en_US` |
+| 新增文案 | TAN 向导（标题/输入提示/字符集/连续编号开关/预览/确认）、"恢复到原位置"及结果 Toast、详情页 TAN 标题格式 | `resources/base/element/string.json` + `zh_CN`/`en_US` |
 
 ---
 
@@ -560,8 +572,9 @@ fork 将 Group 颜色存于 Group `CustomData` 的 `fgColor`/`bgColor` 键（kdb
 
 **entry（`entry/src/ohosTest/ets/test/`）**：
 6. `isTanEntry`：Title=`<TAN>` 为 true；`<tan>`/`TAN`/普通标题为 false（大小写敏感）；
-7. `addTanEntries`：切分/序号/字段赋值正确；
-8. `expireTanEntryOnUse`：开关关闭不变更；TAN 过期（expires=true、expiryTime≈now、历史+1）；非 TAN 不变；
+6a. `splitTanText`：字符集含正则元字符（`\`、`]`、`^`）按字面量切分不崩溃；尾部孤立 `\` 不抛异常；空文本/空字符集返回空数组；
+7. `addTanEntries`：经 `KdbxEntry.create` 创建（UUID 唯一非全零、parentGroup=目标分组、times 完整）；numberTans=true 自 startIndex 连续编号（0 合法）；numberTans=false 整批 UserName 为空；字段保护跟随 db.meta.memoryProtection；
+8. `expireTanEntryOnUse`：开关关闭/非 TAN 不变更；首次过期 expires=true、expiryTime≈now、历史+1；已过期重复使用历史不再增长、仅刷新时间；
 9. `getPreviousParentGroupSafe`/`restoreToPreviousLocation`：未设置/目标已删/目标==当前父组/目标是自身子孙 → 拒绝；正常路径 → parentGroup 正确且 previousParentGroup 更新为回收站；
 10. `parseEntryColor`：`#AABBCC`→`#AABBCC`；`#abc`/`red`/空 → undefined。
 

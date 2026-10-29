@@ -13,6 +13,7 @@ import { FileService } from '../services/FileService';
 import { LockScreenService } from '../services/LockScreenService';
 import { SortMode } from '../common/constants/SortConstants';
 import { SettingsService, BreadcrumbPosition } from '../services/SettingsService';
+import { TanService } from '../services/TanService';
 import { SupportService } from '../services/SupportService';
 import { EventBus } from '../services/EventBus';
 import KdbxLoadService from '../services/kdbx/KdbxLoadService';
@@ -230,7 +231,8 @@ export struct DatabaseView {
   // TAN 批量添加向导（P2-4 M3）
   private tanWizardDialogController: CustomDialogController = new CustomDialogController({
     builder: TanWizardDialog({
-      onConfirm: (tans: Array<string>, startIndex: number): void => this.handleAddTan(tans, startIndex)
+      onConfirm: (tans: Array<string>, numberTans: boolean, startIndex: number): void =>
+        this.handleAddTan(tans, numberTans, startIndex)
     }),
     alignment: DialogAlignment.Bottom,
     customStyle: true,
@@ -1280,24 +1282,8 @@ export struct DatabaseView {
     const password = KdbxUtils.getFieldValueString(entry.fields, KdbxUtils.FIELD_PASSWORD);
     if (password) {
       ClipboardUtils.copyAutoClear(KdbxFieldReference.resolveFieldRefsInText(password, FileService.getDatabase(), entry));
-      this.expireTanEntryAfterCopy(entry);
+      TanService.expireTanEntryAfterCopy(entry);
     }
-  }
-
-  /**
-   * 复制 TAN 密码后按设置将条目置为过期（P2-4 M3，对齐 KeePass ExpireTanEntryIfOption）
-   */
-  private expireTanEntryAfterCopy(entry: KdbxEntry) {
-    if (!KdbxUtils.isTanEntry(entry)) {
-      return;
-    }
-    const expiresOnUse = SettingsService.getSync(SettingsService.KEY_SECURITY_TAN_EXPIRES_ON_USE,
-      SettingsService.KEY_SECURITY_TAN_EXPIRES_ON_USE_DEFAULT);
-    if (!KdbxUtils.expireTanEntryOnUse(entry, expiresOnUse)) {
-      return;
-    }
-    this.saveDatabase();
-    this.updateUI();
   }
 
   /**
@@ -2134,7 +2120,7 @@ export struct DatabaseView {
   /**
    * 批量添加 TAN 条目（P2-4 M3）：写入当前分组并保存刷新
    */
-  private handleAddTan(tans: Array<string>, startIndex: number) {
+  private handleAddTan(tans: Array<string>, numberTans: boolean, startIndex: number) {
     if (!this.database || !this.currentGroup || tans.length === 0) {
       CommonUtils.showToast({
         message: $r('app.string.operation_failed'),
@@ -2142,7 +2128,7 @@ export struct DatabaseView {
       });
       return;
     }
-    const created = KdbxUtils.addTanEntries(this.currentGroup, tans, startIndex);
+    const created = KdbxUtils.addTanEntries(this.database, this.currentGroup, tans, numberTans, startIndex);
     if (created === 0) {
       CommonUtils.showToast({
         message: $r('app.string.operation_failed'),
