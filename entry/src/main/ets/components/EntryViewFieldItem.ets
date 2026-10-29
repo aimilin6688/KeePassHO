@@ -1,5 +1,5 @@
 import { PromptAction } from '@kit.ArkUI';
-import { KdbxUtils, FileUtils, ResourceManager, CommonUtils, FilenameUtils, StringUtils, ImageThumbUtils } from '../common/utils';
+import { KdbxUtils, FileUtils, ResourceManager, CommonUtils, FilenameUtils, StringUtils, ImageThumbUtils, ImageThumbnail } from '../common/utils';
 import { KdbxEntry, KdbxFieldReference } from 'kdbxweb';
 import { image } from '@kit.ImageKit';
 
@@ -13,6 +13,9 @@ import { UIUtils } from '@kit.ArkUI';
 import { ImageViewerDialog } from './ImageViewerDialog';
 import { TotpQrDialog } from './TotpQrDialog';
 import { TanService } from '../services/TanService';
+
+/** 图片附件缩略图卡片高度（vp）：大图 Cover 裁切显示；原图不超过此高度的按原始尺寸 1:1 显示 */
+const ATTACH_THUMB_CARD_HEIGHT: number = 160;
 
 /**
  * 构建字段项
@@ -32,6 +35,10 @@ export class FieldView {
   isImageFile: boolean = false;
   /** 图片附件缩略图（解码成功后赋值，@Observed 赋值即刷新行内展示） */
   thumbPixelMap?: image.PixelMap | undefined;
+  /** 原始图片宽度（px）：小图（不超过缩略图卡片）按原始尺寸 1:1 显示，不放大 */
+  thumbWidthPx: number = 0;
+  /** 原始图片高度（px） */
+  thumbHeightPx: number = 0;
   /** 缩略图解码已发起（防同一附件重复解码；磁盘引用内容未就绪时不置位） */
   thumbRequested: boolean = false;
   /** 值下方补充提示文本（如到期剩余天数），空串不渲染 */
@@ -79,9 +86,11 @@ export class FieldView {
       return;
     }
     this.thumbRequested = true;
-    ImageThumbUtils.decodeThumbnail(buffer).then((pixelMap: image.PixelMap | undefined) => {
-      if (pixelMap) {
-        this.thumbPixelMap = pixelMap;
+    ImageThumbUtils.decodeThumbnail(buffer).then((thumbnail: ImageThumbnail | undefined) => {
+      if (thumbnail) {
+        this.thumbPixelMap = thumbnail.pixelMap;
+        this.thumbWidthPx = thumbnail.widthPx;
+        this.thumbHeightPx = thumbnail.heightPx;
       }
     });
   }
@@ -308,14 +317,29 @@ export struct EntryViewFieldItem {
             .margin({ top: 2 })
         }
 
-        // 图片附件缩略图：直接展示图片内容，点击整行进全屏预览（Cover 裁切防多图撑爆页面）
+        // 图片附件缩略图：直接展示图片内容，点击整行进全屏预览。
+        // 小图（原图不超过缩略图卡片高度）按原始尺寸 1:1 显示，不放大；
+        // 大图固定 160vp 卡片（Cover 裁切防多图撑爆页面）
         if (this.field.isImageFile && this.field.thumbPixelMap) {
-          Image(this.field.thumbPixelMap)
-            .objectFit(ImageFit.Cover)
-            .width('100%')
-            .height(160)
-            .borderRadius(8)
-            .margin({ top: 8 })
+          if (this.field.thumbWidthPx > 0 && this.field.thumbHeightPx > 0 &&
+            this.field.thumbHeightPx <= this.getUIContext().vp2px(ATTACH_THUMB_CARD_HEIGHT)) {
+            // 小图：原始尺寸显示（宽度超限时 constraintSize 兜底等比收缩）
+            Image(this.field.thumbPixelMap)
+              .objectFit(ImageFit.Contain)
+              .width(this.getUIContext().px2vp(this.field.thumbWidthPx))
+              .height(this.getUIContext().px2vp(this.field.thumbHeightPx))
+              .constraintSize({ maxWidth: '100%' })
+              .borderRadius(4)
+              .margin({ top: 8 })
+          } else {
+            // 大图：160vp Cover 卡片
+            Image(this.field.thumbPixelMap)
+              .objectFit(ImageFit.Cover)
+              .width('100%')
+              .height(ATTACH_THUMB_CARD_HEIGHT)
+              .borderRadius(8)
+              .margin({ top: 8 })
+          }
         }
       }
       .layoutWeight(1)
