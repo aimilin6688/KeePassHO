@@ -1737,6 +1737,14 @@
       "value": "Item show group name"
     },
     {
+      "name": "settings_security_tan_entry_enable",
+      "value": "TAN entries"
+    },
+    {
+      "name": "settings_security_tan_entry_enable_tips",
+      "value": "When enabled, the Add TAN entry point and expire-on-use setting are shown"
+    },
+    {
       "name": "compression_enabled_tips",
       "value": "Enabling compression will extend the loading and saving speed, but it will reduce the size of the database"
     },

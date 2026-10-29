@@ -35,6 +35,8 @@ struct SettingSecurityContent {
   @State expireRemindEnabled: boolean = SettingsService.KEY_SECURITY_EXPIRE_REMIND_ENABLE_DEFAULT;
   @State expireRemindDays: number = SettingsService.KEY_SECURITY_EXPIRE_REMIND_DAYS_DEFAULT;
   @State expireRemindFrequency: ExpiryRemindFrequency = SettingsService.KEY_SECURITY_EXPIRE_REMIND_FREQUENCY_DEFAULT;
+  // TAN 条目功能启用（P2-4 M3，默认关闭）：关闭时隐藏添加 TAN 入口与「TAN 使用后过期」设置项
+  @State isTanEntryEnabled: boolean = SettingsService.KEY_SECURITY_TAN_ENTRY_ENABLE_DEFAULT;
   // TAN 使用后过期（P2-4 M3）
   @State tanExpiresOnUse: boolean = SettingsService.KEY_SECURITY_TAN_EXPIRES_ON_USE_DEFAULT;
   // 认证方式
@@ -181,6 +183,11 @@ struct SettingSecurityContent {
     // 到期提醒频率
     this.settingsService.get(SettingsService.KEY_SECURITY_EXPIRE_REMIND_FREQUENCY, this.expireRemindFrequency).then(result => {
       this.expireRemindFrequency = result;
+    });
+
+    // TAN 条目功能启用开关（P2-4 M3）
+    this.settingsService.get(SettingsService.KEY_SECURITY_TAN_ENTRY_ENABLE, this.isTanEntryEnabled).then(result => {
+      this.isTanEntryEnabled = result;
     });
 
     // TAN 使用后过期开关（P2-4 M3）
@@ -652,14 +659,14 @@ struct SettingSecurityContent {
             })
           }
 
-          // TAN 使用后过期设置（P2-4 M3）
+          // TAN 条目功能开关（P2-4 M3）：关闭时隐藏添加 TAN 入口与「TAN 使用后过期」设置项
           ListItem() {
             Row() {
               Column() {
-                Text($r("app.string.settings_security_tan_expires_on_use"))
+                Text($r("app.string.settings_security_tan_entry_enable"))
                   .fontSize(16)
                   .flexGrow(1)
-                Text($r("app.string.settings_security_tan_expires_on_use_tips"))
+                Text($r("app.string.settings_security_tan_entry_enable_tips"))
                   .fontSize(12)
                   .fontColor($r("app.color.text_secondary"))
                   .margin({ top: 4 })
@@ -668,12 +675,12 @@ struct SettingSecurityContent {
               .flexGrow(1)
               .layoutWeight(1)
 
-              Toggle({ type: ToggleType.Switch, isOn: this.tanExpiresOnUse })
+              Toggle({ type: ToggleType.Switch, isOn: this.isTanEntryEnabled })
                 .selectedColor('#007DFF')
                 .switchPointColor('#FFFFFF')
                 .onChange((isOn: boolean) => {
-                  this.tanExpiresOnUse = isOn;
-                  this.settingsService.put(SettingsService.KEY_SECURITY_TAN_EXPIRES_ON_USE, isOn);
+                  this.isTanEntryEnabled = isOn;
+                  this.settingsService.put(SettingsService.KEY_SECURITY_TAN_ENTRY_ENABLE, isOn);
                 })
             }
             .width('100%')
@@ -683,6 +690,41 @@ struct SettingSecurityContent {
               top: 12,
               bottom: 12
             })
+          }
+
+          // TAN 使用后过期设置（P2-4 M3，TAN 条目功能启用时显示）
+          if (this.isTanEntryEnabled) {
+            ListItem() {
+              Row() {
+                Column() {
+                  Text($r("app.string.settings_security_tan_expires_on_use"))
+                    .fontSize(16)
+                    .flexGrow(1)
+                  Text($r("app.string.settings_security_tan_expires_on_use_tips"))
+                    .fontSize(12)
+                    .fontColor($r("app.color.text_secondary"))
+                    .margin({ top: 4 })
+                }
+                .alignItems(HorizontalAlign.Start)
+                .flexGrow(1)
+                .layoutWeight(1)
+
+                Toggle({ type: ToggleType.Switch, isOn: this.tanExpiresOnUse })
+                  .selectedColor('#007DFF')
+                  .switchPointColor('#FFFFFF')
+                  .onChange((isOn: boolean) => {
+                    this.tanExpiresOnUse = isOn;
+                    this.settingsService.put(SettingsService.KEY_SECURITY_TAN_EXPIRES_ON_USE, isOn);
+                  })
+              }
+              .width('100%')
+              .padding({
+                left: 16,
+                right: 16,
+                top: 12,
+                bottom: 12
+              })
+            }
           }
 
           // 条目到期提醒开关

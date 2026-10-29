@@ -1665,6 +1665,14 @@
       "value": "条目显示分组名称"
     },
     {
+      "name": "settings_security_tan_entry_enable",
+      "value": "TAN 条目"
+    },
+    {
+      "name": "settings_security_tan_entry_enable_tips",
+      "value": "启用后显示添加 TAN 入口并支持使用后过期设置"
+    },
+    {
       "name": "compression_enabled_tips",
       "value": "启用压缩会延长加载和保存的速度"
     },

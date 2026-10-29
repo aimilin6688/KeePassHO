@@ -98,6 +98,9 @@ export class SettingsService {
   // 条目显示分组名称（默认关闭）
   public static readonly KEY_SECURITY_ITEM_SHOW_GROUP = "Security_item_show_group";
   public static readonly KEY_SECURITY_ITEM_SHOW_GROUP_DEFAULT = false;
+  // TAN 条目功能启用（P2-4 M3）：默认关闭；关闭时隐藏添加 TAN 入口与「TAN 使用后过期」设置项
+  public static readonly KEY_SECURITY_TAN_ENTRY_ENABLE = "Security_tan_entry_enable";
+  public static readonly KEY_SECURITY_TAN_ENTRY_ENABLE_DEFAULT = false;
   // TAN 使用后过期（P2-4 M3）：复制 TAN 密码后自动置过期，对齐 KeePass Program.Config.Security.TanExpiresOnUse
   public static readonly KEY_SECURITY_TAN_EXPIRES_ON_USE = "Security_tan_expires_on_use";
   public static readonly KEY_SECURITY_TAN_EXPIRES_ON_USE_DEFAULT = true;
@@ -455,6 +458,14 @@ export class SettingsService {
   public static isTotpQrPlaintextEnable(): boolean {
     return SettingsService.getInstance()
       .getSync(SettingsService.KEY_SECURITY_TOTP_QR_PLAINTEXT, SettingsService.KEY_SECURITY_TOTP_QR_PLAINTEXT_DEFAULT);
+  }
+
+  /**
+   * TAN 条目功能是否启用（默认关闭）：关闭时隐藏添加 TAN 入口与「TAN 使用后过期」设置项
+   */
+  public static isTanEntryEnable(): boolean {
+    return SettingsService.getInstance()
+      .getSync(SettingsService.KEY_SECURITY_TAN_ENTRY_ENABLE, SettingsService.KEY_SECURITY_TAN_ENTRY_ENABLE_DEFAULT);
   }
 
   /**

@@ -165,6 +165,7 @@ export struct DatabaseView {
   @State navigationPath: NavigationPathItem[] = []; // 导航路径：[{id: 'root', name: '/'}]
   @State isBreadcrumbVisible: boolean = SettingsService.KEY_APP_BREADCRUMB_VISIBLE_DEFAULT; // 面包屑导航可见性
   @State breadcrumbPosition: BreadcrumbPosition = SettingsService.KEY_APP_BREADCRUMB_POSITION_DEFAULT; // 面包屑导航位置
+  @State isTanEntryEnabled: boolean = SettingsService.KEY_SECURITY_TAN_ENTRY_ENABLE_DEFAULT; // TAN 条目功能启用（P2-4 M3）
   @State headerHeight: number = 48;
   @State selectedItem: KdbxGroup | KdbxEntry | null = null; // 当前选中的条目或分组
   @State selectedItemIndex: number = -1; // 当前选中项的索引
@@ -598,6 +599,11 @@ export struct DatabaseView {
     this.breadcrumbPosition = this.settingsService.getSync(
       SettingsService.KEY_APP_BREADCRUMB_POSITION,
       SettingsService.KEY_APP_BREADCRUMB_POSITION_DEFAULT
+    );
+    // TAN 条目功能启用（P2-4 M3）：关闭时隐藏悬浮按钮组的「添加 TAN」入口
+    this.isTanEntryEnabled = this.settingsService.getSync(
+      SettingsService.KEY_SECURITY_TAN_ENTRY_ENABLE,
+      SettingsService.KEY_SECURITY_TAN_ENTRY_ENABLE_DEFAULT
     );
   }
 
@@ -3250,6 +3256,7 @@ export struct DatabaseView {
         maxY: this.maxY,
         visible: !this.moveParam && !this.isSelectionMode,
         isLoading: this.isLoading,
+        isTanEntryEnabled: this.isTanEntryEnabled,
         onAddGroup: () => {
           this.editingGroupIndex = -1;
           this.newGroupName = "";

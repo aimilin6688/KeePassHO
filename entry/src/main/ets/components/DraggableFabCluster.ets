@@ -13,8 +13,8 @@ const MENU_ITEM_TOP: number = 4;
 const MENU_ITEM_BOTTOM: number = 8;
 /** 展开菜单首项顶部间距（比常规项多出的部分计入展开高度） */
 const MENU_FIRST_TOP: number = 12;
-/** 展开菜单可见按钮数（添加分组/添加条目/从模板创建/添加 TAN） */
-const MENU_ITEM_COUNT: number = 4;
+/** 展开菜单固定按钮数（添加分组/添加条目/从模板创建） */
+const MENU_FIXED_ITEM_COUNT: number = 3;
 
 @Component
 export struct DraggableFabCluster {
@@ -44,6 +44,8 @@ export struct DraggableFabCluster {
   /** 添加 TAN 回调（父级弹出 TAN 向导，P2-4 M3） */
   onAddTan: () => void = (): void => {
   };
+  /** TAN 条目功能是否启用（P2-4 M3，默认关闭）：关闭时隐藏「添加 TAN」按钮 */
+  @Prop isTanEntryEnabled: boolean = false;
   /** 切换到 TOTP 根页面回调 */
   onShowTotp: () => void = (): void => {
   };
@@ -55,10 +57,11 @@ export struct DraggableFabCluster {
   private oldContainerY: number = 0; // 拖拽起始Y坐标
 
   /**
-   * 展开态高度：按菜单项数与间距常量计算，新增菜单项无需再手工调整魔法数字
+   * 展开态高度：按可见菜单项数与间距常量计算（TAN 按钮按设置显隐），新增菜单项无需再手工调整魔法数字
    */
   private getExpandedMenuHeight(): number {
-    return MENU_ITEM_COUNT * (MENU_ITEM_HEIGHT + MENU_ITEM_TOP + MENU_ITEM_BOTTOM)
+    const itemCount: number = MENU_FIXED_ITEM_COUNT + (this.isTanEntryEnabled ? 1 : 0);
+    return itemCount * (MENU_ITEM_HEIGHT + MENU_ITEM_TOP + MENU_ITEM_BOTTOM)
       + (MENU_FIRST_TOP - MENU_ITEM_TOP);
   }
 
@@ -157,10 +160,10 @@ export struct DraggableFabCluster {
       .width(120)
       .height(40)
       .borderRadius(20)
-      .backgroundColor($r("app.color.button_bg_blue"))
+      .backgroundColor($r('app.color.button_bg_blue'))
       .margin({ bottom: MENU_ITEM_BOTTOM, top: MENU_ITEM_TOP })
       .enabled(!this.isLoading)
-      .visibility(this.showAddButtons ? Visibility.Visible : Visibility.None)
+      .visibility(this.showAddButtons && this.isTanEntryEnabled ? Visibility.Visible : Visibility.None)
       .onClick(() => {
         this.showAddButtons = false;
         this.onAddTan();
