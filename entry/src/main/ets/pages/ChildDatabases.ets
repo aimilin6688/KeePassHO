@@ -83,6 +83,7 @@ struct ChildDatabasesPage {
     EventBus.on(AutoOpenCoordinator.EVENT_AUTO_OPEN_DONE, this.onChildOpenDone);
     EventBus.on(DatabaseRegistry.EVENT_CURRENT_DATABASE_CHANGED, this.onCurrentChanged);
     EventBus.on(EventBus.DATABASE_UPDATE, this.onDatabaseUpdate);
+    EventBus.on(EventBus.DATABASE_RELOAD, this.onDatabaseUpdate);
   }
 
   aboutToDisappear(): void {
@@ -91,6 +92,7 @@ struct ChildDatabasesPage {
     EventBus.off(AutoOpenCoordinator.EVENT_AUTO_OPEN_DONE, this.onChildOpenDone);
     EventBus.off(DatabaseRegistry.EVENT_CURRENT_DATABASE_CHANGED, this.onCurrentChanged);
     EventBus.off(EventBus.DATABASE_UPDATE, this.onDatabaseUpdate);
+    EventBus.off(EventBus.DATABASE_RELOAD, this.onDatabaseUpdate);
   }
 
   /**
@@ -293,7 +295,7 @@ struct ChildDatabasesPage {
   }
 
   /**
-   * 保存当前库（父库）：成功后广播 DATABASE_UPDATE 并刷新列表
+   * 保存当前库（父库）：成功后刷新列表
    */
   private saveParentDatabase(): void {
     if (this.getDatabase() === undefined) {
@@ -302,7 +304,6 @@ struct ChildDatabasesPage {
     LoadingDialog.showLoading(ResourceManager.getString($r('app.string.load_save_database')));
     KdbxSaveService.saveDatabaseFromUi(ToastSaveDatabaseCallback.wrap({
       onSuccess: () => {
-        EventBus.emit<void>(EventBus.DATABASE_UPDATE);
         this.refreshData();
       },
       onError: (error: string) => {

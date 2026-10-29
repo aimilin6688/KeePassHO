@@ -73,6 +73,50 @@ export default function KdbxSaveToFileTest() {
         });
 
         /**
+         * canSavePrebuilt 对 v4 + ChaCha20/AES 为 true（A 快路径资格）；v3 为 false
+         */
+        it('canSavePrebuilt is true for v4 + ChaCha20/AES', 0, () => {
+            const cred = new kdbxweb.KdbxCredentials(kdbxweb.ProtectedValue.fromString('demo'));
+            const aesDb = kdbxweb.Kdbx.create(cred, 'AesPrebuiltDb');
+            expect(aesDb.canSavePrebuilt()).assertTrue();
+
+            const db = kdbxweb.Kdbx.create(cred, 'ChaChaPrebuiltDb');
+            db.header.dataCipherUuid = new kdbxweb.KdbxUuid(kdbxweb.Consts.CipherId.ChaCha20);
+            expect(db.canSavePrebuilt()).assertTrue();
+
+            db.header.setVersion(3);
+            expect(db.canSavePrebuilt()).assertFalse();
+        });
+
+        /**
+         * A 快路径 AES：saveReady 容器 → saveContainerToFile 落盘 → Kdbx.load 读回，
+         * 条目/ProtectedValue 保真（验证 AES 分支整缓冲预加密 + HMAC 块包裹正确性）
+         */
+        it('saveContainerToFile round-trips AES-CBC kdbx', 0, async () => {
+            const cred = new kdbxweb.KdbxCredentials(kdbxweb.ProtectedValue.fromString('demo'));
+            const db = kdbxweb.Kdbx.create(cred, 'AesContainerDb');
+            const entry = db.createEntry(db.getDefaultGroup());
+            entry.fields.set('Title', 'aes-container-entry');
+            entry.fields.set('Password', kdbxweb.ProtectedValue.fromString('aes-secret-123'));
+
+            const container = await kdbxweb.KdbxSnapshot.saveReady(db);
+            const outPath = testDir + '/stf-aes-container.kdbx';
+            const x1 = testDir + '/stf-aes-container-x1.tmp';
+            const x2 = testDir + '/stf-aes-container-x2.tmp';
+            await kdbxweb.Kdbx.saveContainerToFile(container, cred, outPath, { x1Path: x1, x2Path: x2 });
+            const loaded = await kdbxweb.Kdbx.load(await readFile(outPath), cred);
+
+            expect(loaded.meta.name).assertEqual('AesContainerDb');
+            const loadedEntry = loaded.getDefaultGroup().entries[0];
+            expect(loadedEntry.fields.get('Title')).assertEqual('aes-container-entry');
+            const pwd = loadedEntry.fields.get('Password');
+            expect(pwd instanceof kdbxweb.ProtectedValue).assertTrue();
+            const pwdVal = pwd as kdbxweb.ProtectedValue;
+            expect(kdbxweb.ByteUtils.bytesToString(pwdVal.getBinary())).assertEqual('aes-secret-123');
+            cleanup([outPath, x1, x2]);
+        });
+
+        /**
          * saveToFile 产物可被 Kdbx.load 加载，meta/条目与原库一致
          */
         it('saveToFile product can be loaded by Kdbx.load', 0, async () => {

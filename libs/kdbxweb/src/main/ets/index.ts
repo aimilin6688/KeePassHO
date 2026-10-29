@@ -47,7 +47,7 @@ import {
 
 import { KdbxGroup } from './format/kdbx-group';
 import { KdbxHeader, HeaderConst } from './format/kdbx-header';
-import { KdbxSnapshot } from './format/kdbx-snapshot';
+import { KdbxSnapshot, SaveReadySplit } from './format/kdbx-snapshot';
 import {
     KdbxMemoryProtection,
     KdbxMeta,
@@ -62,7 +62,7 @@ import { BinaryStream } from './utils/binary-stream';
 import * as ByteUtils from './utils/byte-utils';
 import { AttachmentStore, sha256FileRegion } from './utils/attachment-store';
 import { Int64 } from './utils/int64';
-import { VarDictionary } from './utils/var-dictionary';
+import { VarDictionary, VarDictionaryAnyValue, ValueType } from './utils/var-dictionary';
 import * as XmlUtils from './utils/xml-utils';
 
 export {
@@ -119,6 +119,7 @@ export {
     KdbxGroup,
     KdbxHeader,
     KdbxSnapshot,
+    SaveReadySplit,
     KdbxMeta,
     KdbxMetaEditState,
     KdbxCustomIcon,
@@ -131,6 +132,8 @@ export {
     ByteUtils,
     Int64,
     VarDictionary,
+    VarDictionaryAnyValue,
+    ValueType,
     XmlUtils,
     HeaderConst
 };

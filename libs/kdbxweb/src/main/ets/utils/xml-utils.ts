@@ -394,14 +394,14 @@ export function protectPlainValues(node: Node): void {
 /**
  * XML 文本转义（元素文本：< → &lt; > → &gt; & → &amp;）
  */
-function escapeText(s: string): string {
+export function escapeText(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 /**
  * XML 属性值转义（< → &lt; > → &gt; & → &amp; " → &quot; ' → &apos;）
  */
-function escapeAttr(s: string): string {
+export function escapeAttr(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 }

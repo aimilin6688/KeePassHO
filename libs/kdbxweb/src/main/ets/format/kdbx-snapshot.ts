@@ -8,6 +8,7 @@ import {
     KdbxBinaryWithHash
 } from './kdbx-binaries';
 import { ProtectedValue } from '../crypto/protected-value';
+import { ProtectSaltGenerator } from '../crypto/protect-salt-generator';
 import { KdbxError } from '../errors/kdbx-error';
 import { CrsAlgorithm, ErrorCodes } from '../defs/consts';
 import { AttachmentStore } from '../utils/attachment-store';
@@ -18,7 +19,11 @@ import {
     hexToBytes,
     stringToBytes
 } from '../utils/byte-utils';
-import * as XmlUtils from '../utils/xml-utils';
+import { ValueType } from '../utils/var-dictionary';
+import {
+    serializeVirtualSaveReadyChunked,
+    serializeVirtualSnapshotChunked
+} from '../utils/virtual-xml';
 import { MemoryChunkReader, KdbxStreamingXmlLoader, SequentialByteReader, SequentialReaderChunkReader, XmlParseProgress } from '../utils/xml-pull-parser';
 
 const SNAPSHOT_MAGIC_0 = 0x4b; // 'K'
@@ -40,6 +45,14 @@ const FLAG_STORE_REF = 2;
 /** v3 容器 flags bit0：xml 区为原始 inner XML（Protected 值为内层流密文，需 innerInfo 解密）；
  * 0 = 明文快照 XML（KPSN v1/v2 buildXml 语义，供合并产物复用） */
 const FLAG_V3_RAW_XML = 1;
+
+/** splitSaveReadyContainer 产物：成品落盘所需最小集合（无模型） */
+export interface SaveReadySplit {
+    /** 容器头已就位（crsAlgorithm/protectedStreamKey 经 innerInfo 恢复）、附件池已导入；无 XML、无分组 */
+    kdbx: Kdbx;
+    /** save-ready inner XML 区视图（零拷贝 view，savePrebuiltToFile 直接落盘） */
+    xmlBytes: Uint8Array;
+}
 
 /**
  * KPSN binary snapshot: in-memory transfer format for passing a database
@@ -87,23 +100,16 @@ export class KdbxSnapshot {
                 setTimeout(resolve, 4);
             });
             const buildStart = Date.now();
-            try {
-                await kdbx.buildXmlChunked(ctx, yieldFn, (done: number, total: number) => {
-                    if (onProgress) {
-                        const percent = total > 0 ? Math.round((done / total) * 70) : 70;
-                        onProgress(Math.min(70, percent));
-                    }
-                });
-            } finally {
-                ctx.snapshot = false;
-            }
+            const xml = await kdbx.buildVirtualXmlChunked(ctx, yieldFn, (done: number, total: number) => {
+                if (onProgress) {
+                    const percent = total > 0 ? Math.round((done / total) * 70) : 70;
+                    onProgress(Math.min(70, percent));
+                }
+            });
             const buildElapsed = Math.max(Date.now() - buildStart, 1);
-            if (!kdbx.xml) {
-                throw new KdbxError(ErrorCodes.InvalidState, 'no xml');
-            }
-            // 融合反保护的分块序列化：只读 DOM，省去独立 unprotect/protect 两遍遍历
-            // （快照文档序列化后即弃，重保护遍历纯浪费）；序列化进度以 buildXml
-            // 耗时为代理估算（两阶段节点规模同源，误差仅影响 HUD 百分比观感）
+            // 融合反保护的虚拟树分块序列化：只读虚拟树，省去 unprotect/protect 两遍遍历；
+            // 与 DOM 版 serializeUnprotectedToStringChunked 逐字节对齐；
+            // 序列化进度以 buildXml 耗时为代理估算（两阶段节点规模同源）
             const serializeStart = Date.now();
             const serializeYield = (): Promise<void> => {
                 if (onProgress) {
@@ -113,8 +119,7 @@ export class KdbxSnapshot {
                 }
                 return yieldFn();
             };
-            const xml = await XmlUtils.serializeUnprotectedToStringChunked(kdbx.xml, serializeYield);
-            kdbx.xml = undefined;
+            const xmlText = await serializeVirtualSnapshotChunked(xml, serializeYield);
 
             const headerStm = new BinaryStream();
             // header.write 校验要求 salts 存在（新建未落盘的模型没有），
@@ -122,7 +127,7 @@ export class KdbxSnapshot {
             kdbx.header.generateSalts();
             kdbx.header.write(headerStm);
             const headerData = headerStm.getWrittenBytes();
-            const xmlData = arrayToBuffer(stringToBytes(xml));
+            const xmlData = arrayToBuffer(stringToBytes(xmlText));
 
             const pool = kdbx.binaries.getAllWithHashes();
             const payloads: Array<ArrayBuffer | undefined> = [];
@@ -192,6 +197,118 @@ export class KdbxSnapshot {
         });
     }
 
+    /**
+     * 是否为 save-ready v3 容器（saveReady 产物，FLAG_V3_RAW_XML 置位）：
+     * Worker 据此走 saveContainerToFile 快路径（免 XML 解析/免模型重建），
+     * 否则回退 KPSN v1/v2 快照 load 全模型路径。仅做定长头魔数/版本/flags 判定。
+     */
+    static isSaveReadyContainer(data: ArrayBuffer): boolean {
+        if (!(data instanceof ArrayBuffer) || data.byteLength < V3_FIXED_HEADER_LENGTH) {
+            return false;
+        }
+        const bytes = new Uint8Array(data);
+        if (
+            bytes[0] !== SNAPSHOT_MAGIC_0 || bytes[1] !== SNAPSHOT_MAGIC_1 ||
+            bytes[2] !== SNAPSHOT_MAGIC_2 || bytes[3] !== SNAPSHOT_MAGIC_3
+        ) {
+            return false;
+        }
+        const version = bytes[4] | (bytes[5] << 8);
+        if (version !== SNAPSHOT_VERSION_3) {
+            return false;
+        }
+        const flags = bytes[6] | (bytes[7] << 8) | (bytes[8] << 16) | (bytes[9] << 24);
+        return (flags & FLAG_V3_RAW_XML) !== 0;
+    }
+
+    /**
+     * 产出 save-ready v3 容器（保存快路径 X0 产出侧）：
+     * 布局 [26B 固定头][header blob][innerInfo][pool][save-ready inner XML]，
+     * raw XML 模式（FLAG_V3_RAW_XML）——XML 区 Protected 值为内层流密文
+     * （发射时以新 protectedStreamKey 的密钥流加密，非变异）。
+     * Worker 侧经 splitSaveReadyContainer 拆分后免解析/免重建直接落盘
+     * （KdbxFormat.savePrebuiltToFile）。
+     * 头部定稿与 saveToFile 同序：upgradeMinorVersionIfNeeded → generateSalts →
+     * kdfSalt 覆盖（XC 两阶段挑战盐 / B 预取 seed 注入），此后容器头即成品外层头。
+     * 门控：仅 v4 + ChaCha20/AES（canSavePrebuilt）。
+     * @param onProgress 保存进度百分比回调（0-100，主线程 HUD 刷新）
+     * @param opts kdfSalt：覆盖 KDF seed 'S'（32 字节）
+     */
+    static saveReady(
+        kdbx: Kdbx,
+        onProgress?: (percent: number) => void,
+        opts?: { kdfSalt?: ArrayBuffer }
+    ): Promise<ArrayBuffer> {
+        return kdbx.credentials.ready.then(async () => {
+            if (!kdbx.canSavePrebuilt()) {
+                throw new KdbxError(
+                    ErrorCodes.Unsupported,
+                    'saveReady requires kdbx v4 + ChaCha20/AES'
+                );
+            }
+            const ctx = new KdbxContext({ kdbx });
+            ctx.exportXml = false;
+            ctx.snapshot = false;
+            // 主线程时间片让出（同 save：4ms 可靠退出计时器相位，规避 6s 冻结看门狗）
+            const yieldFn = (): Promise<void> => new Promise<void>((resolve) => {
+                setTimeout(resolve, 4);
+            });
+            // 头部定稿（saveToFile 同序）
+            kdbx.upgradeMinorVersionIfNeeded();
+            kdbx.header.generateSalts();
+            const kdfSalt = opts?.kdfSalt;
+            if (kdfSalt) {
+                if (kdfSalt.byteLength !== 32) {
+                    throw new KdbxError(ErrorCodes.InvalidArg, 'kdfSalt must be 32 bytes');
+                }
+                const kdfParameters = kdbx.header.kdfParameters;
+                if (!kdfParameters) {
+                    throw new KdbxError(ErrorCodes.InvalidState, 'no kdf params');
+                }
+                kdfParameters.set('S', ValueType.Bytes, kdfSalt);
+            }
+            const buildStart = Date.now();
+            const xml = await kdbx.buildVirtualXmlChunked(
+                ctx,
+                yieldFn,
+                (done: number, total: number) => {
+                    if (onProgress) {
+                        const percent = total > 0 ? Math.round((done / total) * 70) : 70;
+                        onProgress(Math.min(70, percent));
+                    }
+                }
+            );
+            const buildElapsed = Math.max(Date.now() - buildStart, 1);
+            const streamKey = kdbx.header.protectedStreamKey;
+            const crsAlgorithm = kdbx.header.crsAlgorithm;
+            if (!streamKey || crsAlgorithm === undefined) {
+                throw new KdbxError(ErrorCodes.InvalidState, 'bad header parameters');
+            }
+            const gen = await ProtectSaltGenerator.create(streamKey, crsAlgorithm);
+            const serializeStart = Date.now();
+            const serializeYield = (): Promise<void> => {
+                if (onProgress) {
+                    const elapsed = Date.now() - serializeStart;
+                    const percent = 70 + Math.round((elapsed / Math.max(buildElapsed, 100)) * 27);
+                    onProgress(Math.min(97, percent));
+                }
+                return yieldFn();
+            };
+            const xmlText = await serializeVirtualSaveReadyChunked(xml, gen, serializeYield);
+            const xmlData = arrayToBuffer(stringToBytes(xmlText));
+            const prefix = KdbxSnapshot.buildV3ContainerPrefix(
+                kdbx, true, xmlData.byteLength
+            );
+            const out = new Uint8Array(prefix.byteLength + xmlData.byteLength);
+            out.set(prefix, 0);
+            out.set(new Uint8Array(xmlData), prefix.byteLength);
+            if (onProgress) {
+                onProgress(100);
+            }
+            return out.buffer;
+        });
+    }
+
     static load(data: ArrayBuffer, credentials: KdbxCredentials,
         maxDecompressedBytes?: number, attachmentStore?: AttachmentStore): Promise<Kdbx> {
         if (!KdbxSnapshot.isSnapshot(data)) {
@@ -209,6 +326,12 @@ export class KdbxSnapshot {
                 const stm = new BinaryStream(data);
                 stm.readBytes(4);
                 const version = stm.getUint16(true);
+                if (version === SNAPSHOT_VERSION_3) {
+                    // v3 直传/save-ready 容器（Worker merge/改密回退需要全模型时）
+                    return KdbxSnapshot.loadV3Container(
+                        stm, data, kdbx, ctx, maxDecompressedBytes, attachmentStore
+                    );
+                }
                 if (version !== SNAPSHOT_VERSION_1 && version !== SNAPSHOT_VERSION_2) {
                     throw new KdbxError(ErrorCodes.InvalidVersion, 'bad snapshot version');
                 }
@@ -237,32 +360,7 @@ export class KdbxSnapshot {
                 }
                 const xmlData = stm.readBytes(xmlLength);
 
-                const pool: KdbxBinaryWithHash[] = [];
-                for (let i = 0; i < poolCount; i++) {
-                    const dataLength = stm.getUint32(true);
-                    const flags = stm.getUint8();
-                    const hashBytes = stm.readBytes(HASH_LENGTH);
-                    const hash = bytesToHex(hashBytes);
-                    let value: KdbxBinary;
-                    if ((flags & FLAG_STORE_REF) !== 0) {
-                        // v2 磁盘引用：附件字节留在加密缓存，仅在内存保留元信息
-                        if (!attachmentStore) {
-                            throw new KdbxError(
-                                ErrorCodes.InvalidState,
-                                'snapshot has disk-ref attachments but no attachment store'
-                            );
-                        }
-                        value = new KdbxBinaryDiskRef(
-                            hash, dataLength, (flags & FLAG_PROTECTED) !== 0
-                        );
-                    } else {
-                        const payload = stm.readBytes(dataLength);
-                        value = (flags & FLAG_PROTECTED) !== 0
-                            ? ProtectedValue.fromBinary(payload)
-                            : payload;
-                    }
-                    pool.push({ hash, value });
-                }
+                const pool = KdbxSnapshot.readPoolFromStream(stm, poolCount, attachmentStore);
                 kdbx.binaries.importPool(pool);
 
                 const reader = new MemoryChunkReader(xmlData);
@@ -277,6 +375,98 @@ export class KdbxSnapshot {
                 throw new KdbxError(ErrorCodes.FileCorrupt, `bad snapshot: ${error}`);
             }
         });
+    }
+
+    /**
+     * v3 容器内存加载（load() 的 v3 分支）：布局 [26B 固定头][header][innerInfo][pool][xml]。
+     * raw XML（save-ready 容器）经 applyInnerInfo 恢复 crsAlgorithm/protectedStreamKey
+     * 后由 KdbxStreamingXmlLoader 边解析边解密 Protected 值；非 raw（明文快照 XML）
+     * 与 v1/v2 语义一致。
+     */
+    private static loadV3Container(
+        stm: BinaryStream,
+        data: ArrayBuffer,
+        kdbx: Kdbx,
+        ctx: KdbxContext,
+        maxDecompressedBytes: number | undefined,
+        attachmentStore: AttachmentStore | undefined
+    ): Promise<Kdbx> {
+        const flags = stm.getUint32(true);
+        const rawXml = (flags & FLAG_V3_RAW_XML) !== 0;
+        const headerLength = stm.getUint32(true);
+        const innerInfoLength = stm.getUint32(true);
+        const poolCount = stm.getUint32(true);
+        const xmlLength = stm.getUint32(true);
+        if (maxDecompressedBytes !== undefined && xmlLength > maxDecompressedBytes) {
+            throw new KdbxError(
+                ErrorCodes.DecompressedTooLarge,
+                `container xml ${xmlLength} exceeds limit ${maxDecompressedBytes}`
+            );
+        }
+        const minPoolBytes = poolCount * POOL_ENTRY_HEADER_LENGTH;
+        if (
+            V3_FIXED_HEADER_LENGTH + headerLength + innerInfoLength + minPoolBytes + xmlLength >
+            data.byteLength
+        ) {
+            throw new KdbxError(ErrorCodes.FileCorrupt, 'bad container layout');
+        }
+        kdbx.header = KdbxHeader.read(
+            new BinaryStream(stm.readBytes(headerLength)), ctx
+        );
+        if (rawXml) {
+            KdbxSnapshot.applyInnerInfo(kdbx, new Uint8Array(stm.readBytes(innerInfoLength)));
+        } else {
+            stm.readBytes(innerInfoLength);
+            if (kdbx.header.versionMajor >= 4 && kdbx.header.crsAlgorithm === undefined) {
+                kdbx.header.crsAlgorithm = CrsAlgorithm.ChaCha20;
+            }
+        }
+        const pool = KdbxSnapshot.readPoolFromStream(stm, poolCount, attachmentStore);
+        kdbx.binaries.importPool(pool);
+        const xmlData = stm.readBytes(xmlLength);
+        const reader = new MemoryChunkReader(xmlData);
+        return KdbxStreamingXmlLoader.load(kdbx, ctx, reader).then(() => {
+            kdbx.xml = undefined;
+            return kdbx;
+        });
+    }
+
+    /**
+     * 从 BinaryStream 顺序读取池条目（v1/v2/v3 共用编码：
+     * uint32 dataLength, uint8 flags, 32B sha256, [data]）
+     */
+    private static readPoolFromStream(
+        stm: BinaryStream,
+        poolCount: number,
+        attachmentStore: AttachmentStore | undefined
+    ): KdbxBinaryWithHash[] {
+        const pool: KdbxBinaryWithHash[] = [];
+        for (let i = 0; i < poolCount; i++) {
+            const dataLength = stm.getUint32(true);
+            const flags = stm.getUint8();
+            const hashBytes = stm.readBytes(HASH_LENGTH);
+            const hash = bytesToHex(hashBytes);
+            let value: KdbxBinary;
+            if ((flags & FLAG_STORE_REF) !== 0) {
+                // 磁盘引用：附件字节留在加密缓存，仅在内存保留元信息
+                if (!attachmentStore) {
+                    throw new KdbxError(
+                        ErrorCodes.InvalidState,
+                        'snapshot has disk-ref attachments but no attachment store'
+                    );
+                }
+                value = new KdbxBinaryDiskRef(
+                    hash, dataLength, (flags & FLAG_PROTECTED) !== 0
+                );
+            } else {
+                const payload = stm.readBytes(dataLength);
+                value = (flags & FLAG_PROTECTED) !== 0
+                    ? ProtectedValue.fromBinary(payload)
+                    : payload;
+            }
+            pool.push({ hash, value });
+        }
+        return pool;
     }
 
     /**
@@ -572,5 +762,94 @@ export class KdbxSnapshot {
             });
         };
         return next(0);
+    }
+
+    /**
+     * 拆分 save-ready v3 容器（Worker 快路径消费侧）：
+     * 解析固定头/header/innerInfo/池并导入，XML 区以零拷贝视图返回——
+     * 全程不解析 XML、不构建模型（对照 load()/loadV3Container 的全模型路径，
+     * 供 merge/改密等回退场景使用）。
+     * 仅接受 raw XML 容器（saveReady 产出，FLAG_V3_RAW_XML 置位）；
+     * 池序 = XML Ref 序（buildV3ContainerPrefix 同源保证）。
+     */
+    static splitSaveReadyContainer(
+        data: ArrayBuffer,
+        credentials: KdbxCredentials,
+        options?: {
+            maxDecompressedBytes?: number;
+            attachmentStore?: AttachmentStore;
+        }
+    ): Promise<SaveReadySplit> {
+        if (!KdbxSnapshot.isSnapshot(data)) {
+            return Promise.reject(new KdbxError(ErrorCodes.InvalidArg, 'data'));
+        }
+        if (!(credentials instanceof KdbxCredentials)) {
+            return Promise.reject(new KdbxError(ErrorCodes.InvalidArg, 'credentials'));
+        }
+        const kdbx = new Kdbx();
+        kdbx.credentials = credentials;
+        kdbx.binaries.store = options?.attachmentStore;
+        const ctx = new KdbxContext({ kdbx });
+        return kdbx.credentials.ready.then(() => {
+            try {
+                const stm = new BinaryStream(data);
+                stm.readBytes(4);
+                const version = stm.getUint16(true);
+                if (version !== SNAPSHOT_VERSION_3) {
+                    throw new KdbxError(
+                        ErrorCodes.InvalidVersion,
+                        'save-ready container must be v3'
+                    );
+                }
+                const flags = stm.getUint32(true);
+                if ((flags & FLAG_V3_RAW_XML) === 0) {
+                    throw new KdbxError(
+                        ErrorCodes.InvalidArg,
+                        'container is not save-ready (raw xml required)'
+                    );
+                }
+                const headerLength = stm.getUint32(true);
+                const innerInfoLength = stm.getUint32(true);
+                const poolCount = stm.getUint32(true);
+                const xmlLength = stm.getUint32(true);
+                if (
+                    options?.maxDecompressedBytes !== undefined &&
+                    xmlLength > options.maxDecompressedBytes
+                ) {
+                    throw new KdbxError(
+                        ErrorCodes.DecompressedTooLarge,
+                        `container xml ${xmlLength} exceeds limit ${options.maxDecompressedBytes}`
+                    );
+                }
+                const minPoolBytes = poolCount * POOL_ENTRY_HEADER_LENGTH;
+                if (
+                    V3_FIXED_HEADER_LENGTH + headerLength + innerInfoLength +
+                    minPoolBytes + xmlLength > data.byteLength
+                ) {
+                    throw new KdbxError(ErrorCodes.FileCorrupt, 'bad container layout');
+                }
+                kdbx.header = KdbxHeader.read(
+                    new BinaryStream(stm.readBytes(headerLength)), ctx
+                );
+                if (kdbx.header.versionMajor !== 4) {
+                    throw new KdbxError(
+                        ErrorCodes.InvalidVersion,
+                        'save-ready container requires kdbx v4'
+                    );
+                }
+                KdbxSnapshot.applyInnerInfo(kdbx, new Uint8Array(stm.readBytes(innerInfoLength)));
+                const pool = KdbxSnapshot.readPoolFromStream(
+                    stm, poolCount, options?.attachmentStore
+                );
+                kdbx.binaries.importPool(pool);
+                const xmlBytes = new Uint8Array(data, stm.pos, xmlLength);
+                return { kdbx: kdbx, xmlBytes: xmlBytes };
+            } catch (error) {
+                if (error instanceof KdbxError) {
+                    throw error;
+                }
+                throw new KdbxError(ErrorCodes.FileCorrupt, `bad save-ready container: ${error}`);
+            }
+        });
     }
 }

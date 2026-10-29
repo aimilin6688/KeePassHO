@@ -1,4 +1,4 @@
-import { ByteUtils, Kdbx, KdbxChallengeResponseFn, KdbxCredentials, ProtectedValue } from 'kdbxweb';
+import { ByteUtils, Int64, KeyEncryptorKdf, Kdbx, KdbxChallengeResponseFn, KdbxCredentials, KdbxFormat, KdbxSnapshot, ProtectedValue, SaveReadySplit, VarDictionary, VarDictionaryAnyValue, ValueType } from 'kdbxweb';
 import { CredentialsService } from '../services/CredentialsService';
 import { FileContentInfo, TransferProgressCallback, WriteOption } from '../storage';
 import { fileIo as fs } from '@kit.CoreFileKit';
@@ -18,6 +18,25 @@ import { FileInfo } from '../storage';
 
 const DOMAIN = 0x0000;
 const TAG = 'DatabaseSave';
+
+/**
+ * B 缓存条目：argon2 预计算派生密钥（跨保存复用；仅常驻 Worker 线程内存，绝不落盘）
+ */
+interface TransformedKeyCacheEntry {
+  /** 无挑战复合凭证哈希（credentials.getHash() 产物，凭据变更检测用） */
+  credHash: ArrayBuffer;
+  /** 预计算时的完整 KDF 参数（含 seed 'S'；KDF 设置/seed 变更检测用） */
+  kdfParameters: VarDictionary;
+  /** KeyEncryptorKdf.encrypt 产物（32 字节派生密钥） */
+  encKey: ArrayBuffer;
+}
+
+/** B 缓存容量上限（多库共享单一常驻 Worker，FIFO 淘汰） */
+const TRANSFORMED_KEY_CACHE_CAP: number = 8;
+/** B 缓存（Worker 线程模块级：常驻池化下跨保存存活；主线程加载本模块时不使用） */
+const transformedKeyCache: Map<string, TransformedKeyCacheEntry> = new Map<string, TransformedKeyCacheEntry>();
+/** 保存代次（B 预取异步回写守卫：新保存开始后旧预取结果作废，不回写缓存） */
+let saveGeneration: number = 0;
 
 /**
  * 保存产物（S6 保存管道）：
@@ -61,6 +80,8 @@ export class DatabaseSave {
    * @param requestMessage 请求
    */
   public async handleSaveDatabase(requestMessage: SaveDatabaseMessage): Promise<void> {
+    // 保存代次推进：在途 B 预取（异步）在此之后完成即作废，不回写缓存
+    saveGeneration++;
     const ts: number = Date.now();
     const t0: number = ts;
     // 远端临时文件（ciphertext，可放 cacheDir；finally 清理）
@@ -265,6 +286,17 @@ export class DatabaseSave {
   private async buildSavedContent(request: SaveDatabase, credentials: KdbxCredentials, kdbx?: Kdbx,
     savedPath?: string, x1Path?: string, x2Path?: string): Promise<SavedContent> {
     this.postMessage('save_saving');
+    // A+B 快路径：save-ready v3 容器直存——免 XML 解析（对照 v2 快照 load 全模型）
+    // 与免模型重建（buildXml）；merge 场景（kdbx 已传入）、待应用凭证变更、
+    // XC 预挑战对、非流式参数、v2 快照（回退产出）走下方全模型路径
+    if (kdbx === undefined && savedPath !== undefined && x1Path !== undefined && x2Path !== undefined
+      && request.data instanceof ArrayBuffer
+      && KdbxSnapshot.isSaveReadyContainer(request.data)
+      && request.newPassword === undefined && request.newKeyLocation === undefined
+      && request.notUseKeyFile !== true
+      && request.saveKdfSaltHex === undefined) {
+      return this.saveSaveReadyContainer(request, credentials, request.data, savedPath, x1Path, x2Path);
+    }
     const database: Kdbx = kdbx ? kdbx : await KdbxUtils.arrayBufferToKdbx(request.data, request, credentials);
     if (request.newPassword !== undefined) {
       // F5: newPassword='' 表示切换仅密钥文件模式，必须移除密码分量（setPassword(null) → passwordHash = undefined）
@@ -312,6 +344,139 @@ export class DatabaseSave {
           DatabaseSave.fixedResponseFnOf(request.challengeResponseHex));
       }
     }
+  }
+
+  /**
+   * A+B 快路径：save-ready v3 容器直存（Worker 消费侧）。
+   * splitSaveReadyContainer 拆分容器（头部/池导入 + XML 零拷贝视图，免解析）→
+   * savePrebuiltToFile 直接落盘（hash/加密/deflate 流式管道）。
+   * B 命中判定：无挑战凭证的复合哈希 + 完整 KDF 参数（含 seed）双比对，
+   * 任一不匹配回退容器内 argon2 原路计算，正确性不受影响。
+   * 保存成功后为下轮保存预取派生密钥（fire-and-forget，不阻塞返回）。
+   */
+  private async saveSaveReadyContainer(request: SaveDatabase, credentials: KdbxCredentials,
+    container: ArrayBuffer, savedPath: string, x1Path: string, x2Path: string): Promise<SavedContent> {
+    const now: number = Date.now();
+    // 磁盘引用附件条目拆分时需加密缓存 store 复原（readPoolFromStream STORE_REF 契约）
+    const split: SaveReadySplit = await KdbxSnapshot.splitSaveReadyContainer(container, credentials,
+      { attachmentStore: AttachmentCacheService.getStore() });
+    const fileKey: string = DatabaseSave.cacheKeyOf(request);
+    const kdfParameters: VarDictionary | undefined = split.kdbx.header.kdfParameters;
+    let transformedKey: ArrayBuffer | undefined = undefined;
+    const cached: TransformedKeyCacheEntry | undefined = transformedKeyCache.get(fileKey);
+    if (cached !== undefined && kdfParameters !== undefined && !credentials.hasChallengeResponse()) {
+      // 复合凭证哈希重算比对（凭据变更检测）+ 完整 KDF 参数比对（设置/seed 变更检测）
+      const credHashNow: ArrayBuffer = await credentials.getHash();
+      if (ByteUtils.arrayBufferEquals(credHashNow, cached.credHash)
+        && DatabaseSave.kdfParamsEqual(kdfParameters, cached.kdfParameters)) {
+        transformedKey = cached.encKey;
+        hilog.info(DOMAIN, TAG, 'save fast-path: B transformed key hit');
+      } else {
+        hilog.info(DOMAIN, TAG, 'save fast-path: B miss (credentials or kdf parameters changed)');
+      }
+    }
+    const format: KdbxFormat = new KdbxFormat(split.kdbx);
+    await format.savePrebuiltToFile(savedPath, x1Path, x2Path, split.xmlBytes,
+      { transformedKey: transformedKey });
+    // B 预取：容器文件已关闭，改写已弃用 split 的 KDF seed 为下轮 seed 后预计算
+    DatabaseSave.scheduleTransformedKeyPrefetch(request, credentials, split, fileKey);
+    hilog.info(DOMAIN, TAG, 'save stage build(save-ready): %{public}d ms', Date.now() - now);
+    return new SavedContent(savedPath, null);
+  }
+
+  /**
+   * B 预取（fire-and-forget）：以请求下发的下轮 seed 预计算 argon2 派生密钥并登记缓存，
+   * 主线程下轮 saveReady 注入同一 seed 即命中（跳过 argon2 关键路径）。
+   * 安全边界：仅无挑战凭证（有挑战时复合哈希依赖 seed，不可跨保存复用）；
+   * 异步回写前校验保存代次（新保存已开始则作废，防过期条目覆盖缓存）；
+   * 缓存条目仅存 Worker 线程内存，绝不落盘。
+   */
+  private static scheduleTransformedKeyPrefetch(request: SaveDatabase, credentials: KdbxCredentials,
+    split: SaveReadySplit, fileKey: string): void {
+    const seedHex: string | undefined = request.prefetchKdfSaltHex;
+    const kdfParameters: VarDictionary | undefined = split.kdbx.header.kdfParameters;
+    if (seedHex === undefined || kdfParameters === undefined || credentials.hasChallengeResponse()) {
+      return;
+    }
+    const seed: Uint8Array = ByteUtils.hexToBytes(seedHex);
+    if (seed.byteLength !== 32) {
+      return;
+    }
+    const generation: number = saveGeneration;
+    // 容器已落盘关闭：原地改写已弃用 split 的 KDF seed 为下轮 seed 后预计算
+    kdfParameters.set('S', ValueType.Bytes, seed);
+    credentials.getHash().then((credHash: ArrayBuffer) => {
+      return KeyEncryptorKdf.encrypt(credHash, kdfParameters).then((encKey: ArrayBuffer) => {
+        if (generation !== saveGeneration) {
+          // 新保存已开始：本条目对应 seed 已被覆盖，作废不回写
+          return;
+        }
+        const entry: TransformedKeyCacheEntry = {
+          credHash: credHash,
+          kdfParameters: kdfParameters,
+          encKey: encKey
+        };
+        transformedKeyCache.set(fileKey, entry);
+        if (transformedKeyCache.size > TRANSFORMED_KEY_CACHE_CAP) {
+          let oldestKey: string | undefined = undefined;
+          for (const key of transformedKeyCache.keys()) {
+            oldestKey = key;
+            break;
+          }
+          if (oldestKey !== undefined) {
+            transformedKeyCache.delete(oldestKey);
+          }
+        }
+        hilog.info(DOMAIN, TAG, 'save fast-path: B prefetch done for next save');
+      });
+    }).catch((error: Error) => {
+      // 预取失败不影响本次保存与下轮回退（下轮正常 argon2）
+      hilog.warn(DOMAIN, TAG, 'Prefetch transformed key failed: %{public}s', error?.message);
+    });
+  }
+
+  /**
+   * KDF 参数全量比对（含 seed 'S'）：键数一致且各值相等
+   * （数值/Int64/布尔/字符串/字节逐类比较；键序差异由逐键取值天然覆盖）
+   */
+  private static kdfParamsEqual(a: VarDictionary, b: VarDictionary): boolean {
+    const keysA: string[] = a.keys();
+    const keysB: string[] = b.keys();
+    if (keysA.length !== keysB.length) {
+      return false;
+    }
+    for (const key of keysA) {
+      if (!DatabaseSave.varValueEquals(a.get(key), b.get(key))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * VarDictionary 值相等判定（按运行时类型分派，未识别类型视为不等）
+   */
+  private static varValueEquals(va: VarDictionaryAnyValue, vb: VarDictionaryAnyValue): boolean {
+    if (va === undefined || vb === undefined) {
+      return va === vb;
+    }
+    if (typeof va === 'number' || typeof va === 'boolean' || typeof va === 'string') {
+      return va === vb;
+    }
+    if (va instanceof Int64) {
+      return vb instanceof Int64 && va.lo === vb.lo && va.hi === vb.hi;
+    }
+    if (va instanceof ArrayBuffer) {
+      return vb instanceof ArrayBuffer && ByteUtils.arrayBufferEquals(va, vb);
+    }
+    return false;
+  }
+
+  /**
+   * B 缓存键：存储类型 + 文件路径（与主线程 KdbxSaveService.kdfCacheKeyOf 同源同构）
+   */
+  private static cacheKeyOf(request: SaveDatabase): string {
+    return request.storageType + '|' + request.filePath;
   }
 
   /**

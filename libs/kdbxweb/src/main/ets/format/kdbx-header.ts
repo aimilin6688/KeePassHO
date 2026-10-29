@@ -15,7 +15,7 @@ import { KdbxUuid } from './kdbx-uuid';
 import { ValueType, VarDictionary } from '../utils/var-dictionary';
 import { BinaryStream } from '../utils/binary-stream';
 import { KdbxError } from '../errors/kdbx-error';
-import { base64ToBytes, zeroBuffer } from '../utils/byte-utils';
+import { arrayToBuffer, base64ToBytes, zeroBuffer } from '../utils/byte-utils';
 import * as CryptoEngine from '../crypto/crypto-engine';
 import { Int64 } from '../utils/int64';
 import { KdbxContext } from './kdbx-context';
@@ -794,13 +794,15 @@ export class KdbxHeader {
             } else if (value instanceof ProtectedValue) {
                 chain = chain.then(() => {
                     const binaryData = value.getBinary();
+                    // fs.write 仅接受 ArrayBuffer：ProtectedValue 二进制经拷贝转换
+                    const binaryBuf = arrayToBuffer(binaryData);
                     const frame = new ArrayBuffer(1 + 4 + 1);
                     const stm = new BinaryStream(frame);
                     stm.setUint8(HeaderConst.InnerHeaderBinaryFieldId);
-                    stm.setUint32(binaryData.byteLength + 1, true);
+                    stm.setUint32(binaryBuf.byteLength + 1, true);
                     stm.setUint8(HeaderConst.FlagBinaryProtected);
                     return fs.write(outFd, frame).then(() =>
-                        fs.write(outFd, binaryData).then(() => {
+                        fs.write(outFd, binaryBuf).then(() => {
                             zeroBuffer(binaryData);
                         })
                     );

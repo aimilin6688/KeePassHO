@@ -1080,9 +1080,6 @@ export struct Password {
     registry.setCurrent(parentIocKey);
     // 静默保存父库（子库条目落盘），终态吐司由回调包装器给出
     KdbxSaveService.saveDatabaseFromUi(ToastSaveDatabaseCallback.wrap({
-      onSuccess: () => {
-        EventBus.emit<void>(EventBus.DATABASE_UPDATE);
-      },
       onError: (error: string) => {
         hilog.error(DOMAIN, TAG, 'save parent after add child failed: %{public}s', error);
       }

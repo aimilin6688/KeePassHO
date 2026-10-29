@@ -357,6 +357,33 @@ export class KdbxUtils {
   }
 
   /**
+   * 将对象转换为 save-ready 容器（KPSN v3：[26B 头][header][innerInfo][pool][save-ready inner XML]，
+   * raw XML 模式——XML 区 Protected 值为内层流密文）。Worker 侧免解析/免模型重建直存。
+   * @param kdbx KDBX 对象（v4 + ChaCha20/AES，canSavePrebuilt 门控）
+   * @param kdfSaltHex KDF seed（hex，32 字节，可选）：B 预取命中时注入，省略时 saveReady 内随机
+   * @param onProgress 保存进度百分比回调（0-100，主线程 HUD 刷新）
+   * @throws Error kdfSaltHex 长度非法
+   */
+  public static async kdbxToSaveReadyContainer(kdbx: Kdbx, kdfSaltHex?: string,
+    onProgress?: (percent: number) => void): Promise<ArrayBuffer> {
+    const startTime = Date.now();
+    if (kdfSaltHex !== undefined) {
+      const seed: Uint8Array = ByteUtils.hexToBytes(kdfSaltHex);
+      if (seed.byteLength !== 32) {
+        throw new Error('Invalid kdf salt length');
+      }
+      return KdbxSnapshot.saveReady(kdbx, onProgress, { kdfSalt: seed.buffer }).then((buffer: ArrayBuffer) => {
+        hilog.info(DOMAIN, TAG, 'kdbx to save-ready container time: %{public}d ms', Date.now() - startTime);
+        return buffer;
+      });
+    }
+    return KdbxSnapshot.saveReady(kdbx, onProgress).then((buffer: ArrayBuffer) => {
+      hilog.info(DOMAIN, TAG, 'kdbx to save-ready container time: %{public}d ms', Date.now() - startTime);
+      return buffer;
+    });
+  }
+
+  /**
    * 将ArrayBuffer转换为对象
    * @param arrayBuffer ArrayBuffer对象
    * @param credentialsParam 凭据参数

@@ -222,6 +222,15 @@ export class KdbxCredentials {
         });
     }
 
+    /**
+     * True when a challenge-response callback is set. Such credentials derive
+     * a seed-dependent composite hash, so cached transformed keys must not be
+     * reused across saves (the challenge salt differs every time).
+     */
+    hasChallengeResponse(): boolean {
+        return this._challengeResponse !== undefined;
+    }
+
     static createRandomKeyFile(version = 1): Promise<Uint8Array> {
         const keyLength = 32;
         const keyBytes = CryptoEngine.random(keyLength),

@@ -4,7 +4,6 @@ import { FileService } from '../../services/FileService';
 import { KdbxUtils, CommonUtils, NavigationManager } from '../../common/utils';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Consts, Kdbx } from 'kdbxweb';
-import { EventBus } from '../../services/EventBus';
 import { ToastSaveDatabaseCallback } from '../../workers/callback/ToastSaveDatabaseCallback';
 
 const DOMAIN = 0x0000;
@@ -116,8 +115,6 @@ export struct SettingDatabaseMetaContent {
       // 保存数据库
       KdbxSaveService.saveDatabaseFromUi(ToastSaveDatabaseCallback.wrap({
         onSuccess: () => {
-          // 通知数据库已更新
-          EventBus.emit<void>(EventBus.DATABASE_UPDATE);
           // 关闭当前页面
           this.close();
         }

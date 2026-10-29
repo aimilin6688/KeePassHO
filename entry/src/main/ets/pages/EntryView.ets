@@ -67,13 +67,15 @@ export struct EntryView {
     }
     // 加载数据库和条目
     this.loadEntry();
-    // 监听数据库更新事件
+    // 监听数据库更新/重载事件（合并保存成功会替换库实例并以 DATABASE_RELOAD 广播）
     EventBus.on(EventBus.DATABASE_UPDATE, this.onDatabaseUpdate);
+    EventBus.on(EventBus.DATABASE_RELOAD, this.onDatabaseUpdate);
   }
 
   aboutToDisappear() {
-    // 取消监听数据库更新事件
+    // 取消监听数据库更新/重载事件
     EventBus.off(EventBus.DATABASE_UPDATE, this.onDatabaseUpdate);
+    EventBus.off(EventBus.DATABASE_RELOAD, this.onDatabaseUpdate);
   }
 
   onPageShow(): void {

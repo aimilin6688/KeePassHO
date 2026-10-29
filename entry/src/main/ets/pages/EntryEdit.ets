@@ -17,7 +17,6 @@ import { ColorEditDialog, ColorPickerResult } from '../components/ColorPickerDia
 import { common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { uniformDataStruct, uniformTypeDescriptor } from '@kit.ArkData';
-import { EventBus } from '../services/EventBus';
 import { FileContentInfo, LocalFileStorage } from '../storage';
 
 const DOMAIN = 0xFF00;
@@ -483,8 +482,6 @@ export struct EntryEdit {
       LoadingDialog.showLoading(ResourceManager.getString($r('app.string.load_save_database')));
       KdbxSaveService.saveDatabaseFromUi(ToastSaveDatabaseCallback.wrap({
         onSuccess: () => {
-          // 发送数据库更新事件，通知其他页面刷新
-          EventBus.emit<void>(EventBus.DATABASE_UPDATE);
           let timeOut = setTimeout(() => {
             this.isLoading = false;
             this.navPathStack.pop();

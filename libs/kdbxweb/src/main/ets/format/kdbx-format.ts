@@ -46,9 +46,14 @@ export interface ContainerChunkWriter {
  * generateSalts() 之后覆盖 KDF seed 'S'，使写出的 seed 与
  * 已取得的挑战应答严格配对（KeePassXC 为保存内嵌挑战，本项目
  * Worker 架构下等价实现）。不传时行为与现状完全一致。
+ * transformedKey（B 预计算）：跳过 KDF（argon2）直接使用的 32 字节
+ * 派生密钥（KeyEncryptorKdf.encrypt 产物）——仅 savePrebuiltToFile
+ * 快路径消费；调用方须保证其与当前 header.kdfParameters 'S' 配对
+ * （B 缓存命中校验），传入时内部使用副本，缓存原件不被清零。
  */
 export interface SaveOptions {
     kdfSalt?: ArrayBuffer;
+    transformedKey?: ArrayBuffer;
 }
 
 /** computeKeysV4 产物：v4 数据密钥对（cipher 加解密 / HMAC 块验证） */
@@ -972,67 +977,255 @@ export class KdbxFormat {
                         XmlUtils.updateProtectedValuesSalt(this.kdbx.xml.documentElement, gen);
                         // S6-f：DOM→文件分块序列化，消除 XML 字符串峰值（③b）+ UTF-8 拷贝峰值（③c）
                         // DOM 峰值（③a）仍保留，att-500（3MB XML）DOM ~15MB 在预算内
-                        return this.writeInnerToFile(x1Path, this.kdbx.xml).then((x1Bytes) => {
-                            // 载荷选择：GZip → deflate 到 X2；None → X1 即载荷
-                            let payloadPath = x1Path;
-                            let afterDeflate: Promise<void> = Promise.resolve();
-                            if (this.kdbx.header.compression === CompressionAlgorithm.GZip) {
-                                payloadPath = x2Path;
-                                afterDeflate = KdbxFormat.checkDiskForStreamDeflate(x2Path, x1Bytes).then(() => {
-                                    const date = new Date().getTime();
-                                    return ZlibFile.deflateFile(x1Path, x2Path).then(() => {
-                                        console.log('kdbx deflate (stream) time: ' + (new Date().getTime() - date) + 'ms');
-                                    });
-                                });
-                            }
-                            return afterDeflate.then(() => {
-                                let outFile: fs.File | null = null;
-                                const writeAll: Promise<void> = fs.open(
-                                    outPath,
-                                    fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC
-                                ).then((out) => {
-                                    outFile = out;
-                                    return fs.write(out.fd, stm.getWrittenBytes()).then(() => {
-                                        const iv = this.kdbx.header.encryptionIV;
-                                        if (!iv) {
-                                            throw new KdbxError(ErrorCodes.FileCorrupt, 'no encryption IV');
-                                        }
-                                        const chaCha = new ChaCha20(
-                                            new Uint8Array(keys.cipherKey),
-                                            new Uint8Array(iv)
-                                        );
-                                        const encryptBlock = (data: Uint8Array): void => {
-                                            chaCha.xorInPlace(data);
-                                        };
-                                        return HmacBlockTransform.encryptFromFile(
-                                            payloadPath, out.fd, keys.hmacKey, encryptBlock
-                                        ).then(() => {
-                                            this.cleanXml();
-                                            zeroBuffer(keys.cipherKey);
-                                            zeroBuffer(keys.hmacKey);
-                                        });
-                                    });
-                                }).then(() => undefined);
-                                return writeAll.then(
-                                    () => {
-                                        if (outFile === null) {
-                                            return Promise.resolve();
-                                        }
-                                        return fs.fsync(outFile.fd).then(() => fs.close(outFile.fd));
-                                    },
-                                    (e: Error) => {
-                                        if (outFile !== null) {
-                                            try { fs.closeSync(outFile.fd); } catch (ignored) { /* best effort */ }
-                                        }
-                                        try { fs.unlinkSync(outPath); } catch (ignored) { /* best effort */ }
-                                        throw e;
-                                    }
-                                );
-                            });
+                        return this.writeInnerToFile(x1Path, this.kdbx.xml).then((x1Bytes) =>
+                            this.preparePayload(x1Path, x2Path, x1Bytes).then((payloadPath) =>
+                                this.finishOutFile(stm, outPath, payloadPath, keys)
+                            )
+                        );
+                    });
+                });
+            });
+        });
+    }
+
+    /**
+     * save-ready 容器直存快路径（Worker 消费侧，A 优化）：
+     * 容器头原样落盘（主线程 saveReady 已完成 upgrade/generateSalts/kdfSalt
+     * 定稿，此处不再 generateSalts），save-ready XML 字节（内层流密文）直接
+     * 追加——免 buildXml/免 updateProtectedValuesSalt/免 DOM 序列化/免 XML 字符串。
+     * KdfX（argon2）仅在 transformedKey（B 预计算）未命中时执行。
+     * @param xmlBytes save-ready inner XML（splitSaveReadyContainer 的 XML 区视图）
+     * @param opts transformedKey：跳过 argon2 的预计算派生密钥（32 字节）
+     */
+    savePrebuiltToFile(
+        outPath: string,
+        x1Path: string,
+        x2Path: string,
+        xmlBytes: Uint8Array,
+        opts?: SaveOptions
+    ): Promise<void> {
+        return this.kdbx.credentials.ready.then(() => {
+            if (this.kdbx.versionMajor !== 4) {
+                throw new KdbxError(
+                    ErrorCodes.InvalidVersion,
+                    'savePrebuiltToFile requires kdbx v4'
+                );
+            }
+            const cipherId = this.kdbx.header.dataCipherUuid;
+            const cipherOk = !!cipherId &&
+                (cipherId.toString() === CipherId.ChaCha20 || cipherId.toString() === CipherId.Aes);
+            if (!cipherOk) {
+                throw new KdbxError(
+                    ErrorCodes.Unsupported,
+                    'savePrebuiltToFile requires ChaCha20 or AES cipher'
+                );
+            }
+            const stm = new BinaryStream();
+            this.kdbx.header.write(stm);
+            return this.getHeaderHash(stm).then((headerSha) => {
+                stm.writeBytes(headerSha);
+                return this.computeKeysV4(opts).then((keys) => {
+                    return this.getHeaderHmac(stm, keys.hmacKey).then((headerHmac) => {
+                        stm.writeBytes(headerHmac);
+                        return this.writePrebuiltInnerToFile(x1Path, xmlBytes).then((x1Bytes) =>
+                            this.preparePayload(x1Path, x2Path, x1Bytes).then((payloadPath) =>
+                                this.finishOutFile(stm, outPath, payloadPath, keys)
+                            )
+                        );
+                    });
+                });
+            });
+        });
+    }
+
+    /**
+     * 写 X1 inner 明文文件（save-ready 快路径）：inner header + XML 字节追加，
+     * 免 DOM 分块序列化。
+     * @returns X1 文件字节数（供 deflate 磁盘守卫估算）
+     */
+    private writePrebuiltInnerToFile(x1Path: string, xmlBytes: Uint8Array): Promise<number> {
+        let x1File: fs.File | null = null;
+        return fs.open(x1Path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC).then((x1) => {
+            x1File = x1;
+            return this.kdbx.header.writeInnerHeaderToFile(x1.fd, this.ctx).then(() => {
+                // 分块追加 XML（11MB+ 大库；4MB 分块保持与流式守卫一致的节奏）
+                const CHUNK = 4 * 1024 * 1024;
+                let chain: Promise<void> = Promise.resolve();
+                for (let offset = 0; offset < xmlBytes.length; offset += CHUNK) {
+                    const end = Math.min(offset + CHUNK, xmlBytes.length);
+                    // fs.write 仅接受 ArrayBuffer：按视图区间从底层缓冲区拷贝分块
+                    const chunk = arrayToBuffer(xmlBytes.subarray(offset, end));
+                    chain = chain.then(() => fs.write(x1.fd, chunk).then(() => undefined));
+                }
+                return chain;
+            }).then(() => fs.fsync(x1.fd).then(() =>
+                fs.stat(x1.fd).then((stat) =>
+                    fs.close(x1.fd).then(() => stat.size)
+                )
+            ));
+        }).catch((e: Error) => {
+            if (x1File !== null) {
+                try { fs.closeSync(x1File.fd); } catch (ignored) { /* best effort */ }
+            }
+            throw e;
+        });
+    }
+
+    /**
+     * 载荷选择：GZip → 磁盘余量守卫 + deflate 到 X2；None → X1 即载荷。
+     * @returns 加密载荷文件路径
+     */
+    private preparePayload(x1Path: string, x2Path: string, x1Bytes: number): Promise<string> {
+        if (this.kdbx.header.compression === CompressionAlgorithm.GZip) {
+            return KdbxFormat.checkDiskForStreamDeflate(x2Path, x1Bytes).then(() => {
+                const date = new Date().getTime();
+                return ZlibFile.deflateFile(x1Path, x2Path).then(() => {
+                    console.log('kdbx deflate (stream) time: ' + (new Date().getTime() - date) + 'ms');
+                    return x2Path;
+                });
+            });
+        }
+        return Promise.resolve(x1Path);
+    }
+
+    /**
+     * 收尾（S6 管道共享）：[外层头 + SHA + HMAC] 写出 + HMAC 块流式加密载荷追加
+     * → cleanXml → 密钥清零 → fsync/close；失败关闭句柄、删除半成品 outPath 后上抛。
+     */
+    private finishOutFile(
+        stm: BinaryStream,
+        outPath: string,
+        payloadPath: string,
+        keys: KeysV4
+    ): Promise<void> {
+        let outFile: fs.File | null = null;
+        const writeAll: Promise<void> = fs.open(
+            outPath,
+            fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC
+        ).then((out) => {
+            outFile = out;
+            return fs.write(out.fd, stm.getWrittenBytes()).then(() => {
+                const iv = this.kdbx.header.encryptionIV;
+                if (!iv) {
+                    throw new KdbxError(ErrorCodes.FileCorrupt, 'no encryption IV');
+                }
+                const cipherId = this.kdbx.header.dataCipherUuid;
+                const isAes = !!cipherId && cipherId.toString() === CipherId.Aes;
+                // AES：载荷整缓冲预加密到临时密文文件（密文与整缓冲回退路径
+                // 字节一致）→ 恒等回调 HMAC 块包裹；ChaCha20：流式就地异或
+                const payloadReady: Promise<string> = isAes
+                    ? this.encryptPayloadFileAes(payloadPath, keys.cipherKey)
+                    : Promise.resolve(payloadPath);
+                return payloadReady.then((srcPath: string) => {
+                    let encryptBlock: (data: Uint8Array) => void;
+                    if (isAes) {
+                        encryptBlock = (_data: Uint8Array): void => {
+                            // 载荷已预加密，恒等透传
+                        };
+                    } else {
+                        const chaCha = new ChaCha20(
+                            new Uint8Array(keys.cipherKey),
+                            new Uint8Array(iv)
+                        );
+                        encryptBlock = (data: Uint8Array): void => {
+                            chaCha.xorInPlace(data);
+                        };
+                    }
+                    const wrapped: Promise<void> = HmacBlockTransform.encryptFromFile(
+                        srcPath, out.fd, keys.hmacKey, encryptBlock
+                    ).then(() => {
+                        this.cleanXml();
+                        zeroBuffer(keys.cipherKey);
+                        zeroBuffer(keys.hmacKey);
+                    });
+                    if (!isAes) {
+                        return wrapped;
+                    }
+                    return wrapped.then(
+                        () => {
+                            try { fs.unlinkSync(srcPath); } catch (ignored) { /* best effort */ }
+                        },
+                        (e: Error) => {
+                            try { fs.unlinkSync(srcPath); } catch (ignored) { /* best effort */ }
+                            throw e;
+                        }
+                    );
+                });
+            });
+        }).then(() => undefined);
+        return writeAll.then(
+            () => {
+                if (outFile === null) {
+                    return Promise.resolve();
+                }
+                return fs.fsync(outFile.fd).then(() => fs.close(outFile.fd));
+            },
+            (e: Error) => {
+                if (outFile !== null) {
+                    try { fs.closeSync(outFile.fd); } catch (ignored) { /* best effort */ }
+                }
+                try { fs.unlinkSync(outPath); } catch (ignored) { /* best effort */ }
+                throw e;
+            }
+        );
+    }
+
+    /**
+     * AES-CBC 载荷预加密（A 快路径 AES 分支）：读载荷文件 → 整缓冲
+     * AES-CBC+PKCS7 加密（密文与整缓冲回退路径字节一致）→ 写临时密文文件。
+     * 载荷为 deflate 产物（远小于库原尺寸），内存窗口与整缓冲路径相当。
+     * @returns 临时密文文件路径（finishOutFile 用后删除）
+     */
+    private encryptPayloadFileAes(
+        payloadPath: string,
+        cipherKey: ArrayBuffer
+    ): Promise<string> {
+        const encPath = payloadPath + '.enc';
+        let inFile: fs.File | null = null;
+        let outFile: fs.File | null = null;
+        const run: Promise<string> = fs.stat(payloadPath).then((stat) => {
+            return fs.open(payloadPath, fs.OpenMode.READ_ONLY).then((src) => {
+                inFile = src;
+                const payload = new ArrayBuffer(stat.size);
+                return fs.read(src.fd, payload).then((n: number) => {
+                    if (n !== stat.size) {
+                        throw new KdbxError(
+                            ErrorCodes.FileCorrupt,
+                            'truncated payload on aes stream save'
+                        );
+                    }
+                    return this.transformDataV4Aes(payload, cipherKey, true);
+                });
+            });
+        }).then((encrypted: ArrayBuffer) => {
+            const closeIn: Promise<void> = inFile !== null
+                ? fs.close(inFile.fd)
+                : Promise.resolve();
+            return closeIn.then(() => {
+                inFile = null;
+                return fs.open(
+                    encPath,
+                    fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC
+                ).then((dst) => {
+                    outFile = dst;
+                    return fs.write(dst.fd, encrypted).then(() => {
+                        return fs.close(dst.fd).then(() => {
+                            outFile = null;
+                            return encPath;
                         });
                     });
                 });
             });
+        });
+        return run.catch((e: Error) => {
+            if (inFile !== null) {
+                try { fs.closeSync(inFile.fd); } catch (ignored) { /* best effort */ }
+            }
+            if (outFile !== null) {
+                try { fs.closeSync(outFile.fd); } catch (ignored) { /* best effort */ }
+            }
+            try { fs.unlinkSync(encPath); } catch (ignored) { /* best effort */ }
+            throw e;
         });
     }
 
@@ -1289,7 +1482,12 @@ export class KdbxFormat {
         kdfParameters.set('S', ValueType.Bytes, kdfSalt);
     }
 
-    private computeKeysV4(): Promise<KeysV4> {
+    /**
+     * v4 密钥派生：transformedKey（B 预计算）提供时直接使用（跳过 argon2，
+     * 调用方保证与 kdfParameters 'S' 配对；内部使用副本，缓存原件不被
+     * zeroBuffer 波及），否则 credentials hash + KDF（argon2）现算。
+     */
+    private computeKeysV4(opts?: SaveOptions): Promise<KeysV4> {
         const masterSeed = this.kdbx.header.masterSeed;
         if (!masterSeed || masterSeed.byteLength !== 32) {
             return Promise.reject(new KdbxError(ErrorCodes.FileCorrupt, 'bad master seed'));
@@ -1302,25 +1500,39 @@ export class KdbxFormat {
         if (!(kdfSalt instanceof ArrayBuffer)) {
             throw new KdbxError(ErrorCodes.FileCorrupt, 'no salt');
         }
-        return this.kdbx.credentials.getHash(kdfSalt).then((credHash) => {
-            return KeyEncryptorKdf.encrypt(credHash, kdfParams).then((encKey) => {
-                zeroBuffer(credHash);
-                if (!encKey || encKey.byteLength !== 32) {
-                    return Promise.reject(new KdbxError(ErrorCodes.Unsupported, 'bad derived key'));
-                }
-                const keyWithSeed = new Uint8Array(65);
-                keyWithSeed.set(new Uint8Array(masterSeed), 0);
-                keyWithSeed.set(new Uint8Array(encKey), masterSeed.byteLength);
-                keyWithSeed[64] = 1;
-                zeroBuffer(encKey);
-                zeroBuffer(masterSeed);
-                return Promise.all([
-                    CryptoEngine.sha256(keyWithSeed.buffer.slice(0, 64)),
-                    CryptoEngine.sha512(keyWithSeed.buffer)
-                ]).then((keys) => {
-                    zeroBuffer(keyWithSeed);
-                    return { cipherKey: keys[0], hmacKey: keys[1] };
+        let deriveEncKey: Promise<ArrayBuffer>;
+        const transformedKey = opts?.transformedKey;
+        if (transformedKey) {
+            if (transformedKey.byteLength !== 32) {
+                return Promise.reject(
+                    new KdbxError(ErrorCodes.InvalidArg, 'transformedKey must be 32 bytes')
+                );
+            }
+            deriveEncKey = Promise.resolve(transformedKey.slice(0));
+        } else {
+            deriveEncKey = this.kdbx.credentials.getHash(kdfSalt).then((credHash) => {
+                return KeyEncryptorKdf.encrypt(credHash, kdfParams).then((encKey) => {
+                    zeroBuffer(credHash);
+                    if (!encKey || encKey.byteLength !== 32) {
+                        throw new KdbxError(ErrorCodes.Unsupported, 'bad derived key');
+                    }
+                    return encKey;
                 });
+            });
+        }
+        return deriveEncKey.then((encKey) => {
+            const keyWithSeed = new Uint8Array(65);
+            keyWithSeed.set(new Uint8Array(masterSeed), 0);
+            keyWithSeed.set(new Uint8Array(encKey), masterSeed.byteLength);
+            keyWithSeed[64] = 1;
+            zeroBuffer(encKey);
+            zeroBuffer(masterSeed);
+            return Promise.all([
+                CryptoEngine.sha256(keyWithSeed.buffer.slice(0, 64)),
+                CryptoEngine.sha512(keyWithSeed.buffer)
+            ]).then((keys) => {
+                zeroBuffer(keyWithSeed);
+                return { cipherKey: keys[0], hmacKey: keys[1] };
             });
         });
     }

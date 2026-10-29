@@ -76,6 +76,12 @@ export default class KdbxSaveService {
    * 保存挑战弹层 dialogId（PromptActionUtils 登记 / 关闭用）
    */
   private static readonly SAVE_CHALLENGE_DIALOG_ID: string = 'nfc_save_challenge';
+  /**
+   * B（argon2 预计算）会话表：fileKey → 下轮 saveReady 注入的 KDF seed（hex）。
+   * 与 Worker 侧 transformedKeyCache 配对：seed 随请求下发预取派生密钥，
+   * 下轮保存注入同一 seed 命中，跳过 argon2 关键路径
+   */
+  private static nextKdfSeeds: Map<string, string> = new Map<string, string>();
 
   /**
    * 保存数据库（当前库便捷入口）
@@ -181,7 +187,7 @@ export default class KdbxSaveService {
     };
     const callbackWarp = KdbxSaveService.callbackWarp(dbFileParam, callback, release, saveChallenge);
     if (Constants.ASYNC_SAVE_DATABASE) {
-      KdbxSaveService.saveDatabaseAsync(dbFileParam, saveDatabaseReq, callbackWarp, release);
+      KdbxSaveService.saveDatabaseAsync(dbFileParam, saveDatabaseReq, callbackWarp, release, saveChallenge);
     } else {
       new DatabaseSave(callbackWarp).handleSaveDatabase(saveDatabaseReq)
         .catch((error: Error) => {
@@ -586,9 +592,10 @@ export default class KdbxSaveService {
    * @param req
    * @param callback
    * @param release 保存锁释放函数（终态回调，异常路径必须调用，否则后续保存永久排队）
+   * @param saveChallenge XC 两阶段保存挑战对（可选）：携带时走模型路径
    */
   static async saveDatabaseAsync(dbFileParam: DbFileParam, req: SaveDatabaseMessage,
-    callback?: SaveDatabaseCallback, release?: () => void) {
+    callback?: SaveDatabaseCallback, release?: () => void, saveChallenge?: SaveChallengePair) {
     // 旧行为：释放之前的异步线程（互斥锁保证此时上一个 Worker 已空闲，terminate 仅做清理）
     if (!Constants.POOL_DATABASE_WORKER && KdbxSaveService.databaseWorker) {
       try {
@@ -605,13 +612,31 @@ export default class KdbxSaveService {
     DatabaseWorkerFactory.attachCachePolicy(req);
 
     try {
-      // 主线程 KPSN 序列化（kdbxToArrayBuffer）已分块化：构建/序列化按时间片
-      // 宏任务让出（规避 6s 冻结看门狗），HUD 随 onProgress 更新保存百分比
+      // 主线程序列化已分块化：构建/序列化按时间片宏任务让出（规避 6s 冻结看门狗），
+      // HUD 随 onProgress 更新保存百分比
       await LoadingDialog.showLoadingRendered(ResourceManager.getString($r('app.string.save_preparing')));
       const preparingText = ResourceManager.getString($r('app.string.save_preparing'));
-      req.data = await KdbxUtils.kdbxToArrayBuffer(req.data, (percent: number) => {
-        LoadingDialog.updateLoading(preparingText + ' ' + percent + '%');
-      });
+      if (req.data instanceof Kdbx
+        && KdbxSaveService.isSaveReadyEligible(req.data, dbFileParam, saveChallenge)) {
+        // A+C 快路径：save-ready v3 容器产出（主线程虚拟 XML，免 DOM 构建/序列化）；
+        // B：注入 Worker 上轮预取 seed（无则 saveReady 内 generateSalts 随机），
+        // 并为本库生成下轮 seed 随请求下发，Worker 保存后预计算 argon2 派生密钥
+        const fileKey: string = KdbxSaveService.kdfCacheKeyOf(dbFileParam);
+        const containerSeedHex: string | undefined = KdbxSaveService.nextKdfSeeds.get(fileKey);
+        const prefetchSeedHex: string = ByteUtils.bytesToHex(CryptoEngine.random(32));
+        KdbxSaveService.nextKdfSeeds.set(fileKey, prefetchSeedHex);
+        req.prefetchKdfSaltHex = prefetchSeedHex;
+        req.data = await KdbxUtils.kdbxToSaveReadyContainer(req.data, containerSeedHex,
+          (percent: number) => {
+            LoadingDialog.updateLoading(preparingText + ' ' + percent + '%');
+          });
+      } else {
+        // 回退路径：清理 B 会话 seed（Worker 缓存凭据比对自然失配，下轮自动重建）
+        KdbxSaveService.nextKdfSeeds.delete(KdbxSaveService.kdfCacheKeyOf(dbFileParam));
+        req.data = await KdbxUtils.kdbxToArrayBuffer(req.data, (percent: number) => {
+          LoadingDialog.updateLoading(preparingText + ' ' + percent + '%');
+        });
+      }
       LoadingDialog.hideLoading();
       KdbxSaveService.saveDatabaseWorker(dbFileParam, req, callback, release);
     } catch (error) {
@@ -624,6 +649,28 @@ export default class KdbxSaveService {
       }
       release?.();
     }
+  }
+
+  /**
+   * save-ready 快路径产出资格：v4 + ChaCha20/AES（canSavePrebuilt）且
+   * 无待应用凭证变更（改密走模型路径）、非 XC 两阶段保存（挑战应答注入需模型凭证）
+   */
+  private static isSaveReadyEligible(database: Kdbx, dbFileParam: DbFileParam,
+    saveChallenge: SaveChallengePair | undefined): boolean {
+    if (saveChallenge !== undefined) {
+      return false;
+    }
+    if (FileService.hasPendingCredentialChangesOf(dbFileParam)) {
+      return false;
+    }
+    return database.canSavePrebuilt();
+  }
+
+  /**
+   * B 会话键：存储类型 + 文件路径（与 Worker 侧 DatabaseSave.cacheKeyOf 同源同构）
+   */
+  private static kdfCacheKeyOf(dbFileParam: DbFileParam): string {
+    return dbFileParam.storageType + '|' + dbFileParam.filePath;
   }
 
   /**

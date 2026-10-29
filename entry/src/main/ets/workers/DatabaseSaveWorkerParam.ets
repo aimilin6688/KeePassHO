@@ -56,6 +56,12 @@ export class SaveDatabaseMessage implements WorkerMessage, CachePolicyCarrier {
   enableLocalCache?: boolean;
   onlyUseCache?: boolean;
   forceRefresh?: boolean;
+  /**
+   * B 预取 seed（hex，32 字节）：本次保存成功后 Worker 为下轮保存预计算
+   * argon2 派生密钥所用 KDF seed；主线程已将同 seed 登记会话表，下轮
+   * saveReady 产出时经 kdfSalt 注入同一 seed 命中 transformedKeyCache
+   */
+  prefetchKdfSaltHex?: string;
 
   constructor(data: ArrayBuffer | Kdbx, dbFileParam: DbFileParam, conflictStrategy?: string,
     saveChallenge?: SaveChallengePair) {
@@ -126,6 +132,10 @@ export class SaveDatabase implements SaveDatabaseDbParam, WorkerMessage {
    * XC 两阶段保存：对 saveKdfSaltHex 的预计算应答（hex），保存时以固定应答消费
    */
   saveChallengeResponseHex?: string;
+  /**
+   * B 预取 seed（hex）：随消息下发，Worker 保存成功后预计算下轮 argon2 派生密钥
+   */
+  prefetchKdfSaltHex?: string;
 
   constructor(dbParam: SaveDatabaseDbParam, message: SaveDatabaseMessage) {
     this.type = message.type;
@@ -148,6 +158,7 @@ export class SaveDatabase implements SaveDatabaseDbParam, WorkerMessage {
     this.challengeResponseHex = dbParam.challengeResponseHex;
     this.saveKdfSaltHex = dbParam.saveKdfSaltHex;
     this.saveChallengeResponseHex = dbParam.saveChallengeResponseHex;
+    this.prefetchKdfSaltHex = message.prefetchKdfSaltHex;
   }
 }
 

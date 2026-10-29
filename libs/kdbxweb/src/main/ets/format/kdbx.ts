@@ -1,5 +1,6 @@
 import * as XmlNames from '../defs/xml-names';
 import * as XmlUtils from '../utils/xml-utils';
+import { VirtualXmlDocument, VirtualXmlElement } from '../utils/virtual-xml';
 import {
     KdbxBinaries,
     KdbxBinary,
@@ -27,6 +28,13 @@ interface BuildXmlTask {
     group?: KdbxGroup;
     entry?: KdbxEntry;
     parent: Element;
+}
+
+interface VirtualBuildXmlTask {
+    isGroup: boolean;
+    group?: KdbxGroup;
+    entry?: KdbxEntry;
+    parent: VirtualXmlElement;
 }
 
 function countGroupItems(group: KdbxGroup): number {
@@ -163,6 +171,67 @@ export class Kdbx {
     canSaveToFile(): boolean {
         const cipherId = this.header?.dataCipherUuid;
         return this.versionMajor === 4 && !!cipherId && cipherId.toString() === CipherId.ChaCha20;
+    }
+
+    /**
+     * 是否可走 save-ready 容器直存（A 快路径，v4 + ChaCha20/AES）；
+     * merge 模型流式仍以 canSaveToFile 判定
+     */
+    canSavePrebuilt(): boolean {
+        const cipherId = this.header?.dataCipherUuid;
+        if (this.versionMajor !== 4 || !cipherId) {
+            return false;
+        }
+        const cipher = cipherId.toString();
+        return cipher === CipherId.ChaCha20 || cipher === CipherId.Aes;
+    }
+
+    /**
+     * save-ready 容器直存（Worker 快路径，A 优化）：拆分容器（免 XML 解析/免
+     * 模型构建）→ KdbxFormat.savePrebuiltToFile 落盘。容器由主线程
+     * KdbxSnapshot.saveReady 产出（canSavePrebuilt 门控），头部已定稿。
+     * merge/改密/凭证变更等需全模型的场景请回退 loadSnapshot + saveToFile。
+     * @param container save-ready v3 容器（KdbxSnapshot.saveReady 产物）
+     * @param transformedKey B 预计算派生密钥（可选；与容器 kdf 'S' 配对时命中跳过 argon2）
+     */
+    static saveContainerToFile(
+        container: ArrayBuffer,
+        credentials: KdbxCredentials,
+        outPath: string,
+        options: {
+            x1Path: string;
+            x2Path: string;
+            maxDecompressedBytes?: number;
+            attachmentStore?: AttachmentStore;
+            transformedKey?: ArrayBuffer;
+        }
+    ): Promise<void> {
+        if (!(container instanceof ArrayBuffer)) {
+            return Promise.reject(new KdbxError(ErrorCodes.InvalidArg, 'container'));
+        }
+        if (!(credentials instanceof KdbxCredentials)) {
+            return Promise.reject(new KdbxError(ErrorCodes.InvalidArg, 'credentials'));
+        }
+        if (!outPath || !options?.x1Path || !options?.x2Path) {
+            return Promise.reject(new KdbxError(ErrorCodes.InvalidArg, 'outPath/x1Path/x2Path required'));
+        }
+        return KdbxSnapshot.splitSaveReadyContainer(
+            container,
+            credentials,
+            {
+                maxDecompressedBytes: options.maxDecompressedBytes,
+                attachmentStore: options.attachmentStore
+            }
+        ).then((split) => {
+            const format = new KdbxFormat(split.kdbx);
+            return format.savePrebuiltToFile(
+                outPath,
+                options.x1Path,
+                options.x2Path,
+                split.xmlBytes,
+                { transformedKey: options.transformedKey }
+            );
+        });
     }
 
     /**
@@ -881,6 +950,71 @@ export class Kdbx {
             onProgress(total, total);
         }
         this.xml = xml;
+    }
+
+    /**
+     * 分块构建虚拟 XML 树（免 DOM：save-ready 容器产出 / v2 快照产出路径）。
+     * 任务队列结构与 buildXmlChunked 完全一致（分组先于条目、各自保持原序），
+     * 写函数经类型桥接作用于 VirtualXmlElement；不触碰 this.xml。
+     * @returns 虚拟文档（调用方接 serializeVirtual*Chunked 序列化后即弃）
+     */
+    async buildVirtualXmlChunked(
+        ctx: KdbxContext,
+        yieldFn: () => Promise<void>,
+        onProgress?: (done: number, total: number) => void
+    ): Promise<VirtualXmlDocument> {
+        const xml = new VirtualXmlDocument(XmlNames.Elem.DocNode);
+        this.meta.write(xml.documentElement as unknown as Node, ctx);
+        const rootNode = xml.documentElement.appendChild(
+            xml.createElement(XmlNames.Elem.Root)
+        );
+        let total = 0;
+        for (const g of this.groups) {
+            total += countGroupItems(g);
+        }
+        const tasks: VirtualBuildXmlTask[] = [];
+        for (const g of this.groups) {
+            tasks.push({ isGroup: true, group: g, parent: rootNode });
+        }
+        let cursor = 0;
+        let done = 0;
+        let lastYield = Date.now();
+        while (cursor < tasks.length) {
+            const task = tasks[cursor];
+            cursor++;
+            if (task.isGroup && task.group) {
+                const group = task.group;
+                const node = group.writeSelf(
+                    task.parent as unknown as Node, ctx
+                ) as unknown as VirtualXmlElement;
+                for (const sub of group.groups) {
+                    tasks.push({ isGroup: true, group: sub, parent: node });
+                }
+                for (const entry of group.entries) {
+                    tasks.push({ isGroup: false, entry: entry, parent: node });
+                }
+            } else if (!task.isGroup && task.entry) {
+                task.entry.write(task.parent as unknown as Element, ctx);
+            }
+            done++;
+            if ((done & 63) === 0 && Date.now() - lastYield >= 50) {
+                lastYield = Date.now();
+                if (onProgress) {
+                    onProgress(done, total);
+                }
+                await yieldFn();
+            }
+        }
+        const delObjNode = rootNode.appendChild(
+            xml.createElement(XmlNames.Elem.DeletedObjects)
+        );
+        for (const d of this.deletedObjects) {
+            d.write(delObjNode as unknown as Node, ctx);
+        }
+        if (onProgress) {
+            onProgress(total, total);
+        }
+        return xml;
     }
 
     versionIsAtLeast(major: number, minor: number): boolean {
