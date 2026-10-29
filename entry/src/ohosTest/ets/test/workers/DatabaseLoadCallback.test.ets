@@ -46,7 +46,7 @@ class ContainerTransportLoad extends DatabaseLoad {
  * - 全回调加载（onLoadMessage/onProgressMessage/onSuccessMessage）与进度兜底 100%
  * - 错误密码走 onErrorMessage
  * - loadKdbxFileToFile 空路径守卫与 CP1 超限拒绝（设置快照恢复）
- * - v3 直传容器快路径：ChaCha20 命中（m0Path + 空缓冲）/ AES 回退全模型
+ * - v3 直传容器快路径：v4 ChaCha20/AES 均命中（m0Path + 空缓冲）
  */
 export default function DatabaseLoadCallbackTest() {
   describe('DatabaseLoadCallback', () => {
@@ -180,7 +180,7 @@ export default function DatabaseLoadCallbackTest() {
       expect(message.contentHash ?? '').assertEqual(await HashUtils.sha256Hex(fileContent.content));
     });
 
-    it('container transport falls back to model path for aes database', 0, async () => {
+    it('container transport loads aes database into m0 session file', 0, async () => {
       const successMessages: SuccessMessage[] = [];
       const callback: KdbxLoadServiceCallback = {
         onSuccessMessage: (message: SuccessMessage) => {
@@ -195,9 +195,10 @@ export default function DatabaseLoadCallbackTest() {
 
       expect(successMessages.length === 1).assertTrue();
       const message = successMessages[0];
-      expect(message.data instanceof Kdbx).assertTrue();
-      const titles: string[] = KdbxModeTestHelper.collectEntryTitles(message.data as Kdbx);
-      expect(titles.includes('load-callback-aes-entry')).assertTrue();
+      expect(message.m0Path !== undefined && message.m0Path.length > 0).assertTrue();
+      expect((message.data as ArrayBuffer).byteLength).assertEqual(0);
+      const fileContent = await new KdbxFileManager(StorageType.LOCAL).read(aesPath);
+      expect(message.contentHash ?? '').assertEqual(await HashUtils.sha256Hex(fileContent.content));
     });
 
     it('container transport surfaces corrupt database payload as error', 0, async () => {
