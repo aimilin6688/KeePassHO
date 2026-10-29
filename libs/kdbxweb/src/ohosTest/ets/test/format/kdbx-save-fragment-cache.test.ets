@@ -200,6 +200,28 @@ export default function KdbxSaveFragmentCacheTest() {
         });
 
         /**
+         * 连续三轮无变化：第二、三轮都必须全命中（回归：prev 命中不晋升会导致
+         * 暖→冷→暖交替，每两轮才命中一次），产物逐字节一致
+         */
+        it('consecutive warm rounds keep hitting (promotion regression)', 0, async () => {
+            const db = await createRichDb('Warm3Db');
+            const cache = new SaveFragmentCache();
+            const first = await assembleIncremental(db, cache);
+            const second = await assembleIncremental(db, cache);
+            const third = await assembleIncremental(db, cache);
+            const full = await buildFullXml(db);
+            expect(first.xmlText).assertEqual(full);
+            expect(second.xmlText).assertEqual(full);
+            expect(third.xmlText).assertEqual(full);
+            expect(second.stats.groupMisses).assertEqual(0);
+            expect(second.stats.entryMisses).assertEqual(0);
+            expect(third.stats.groupMisses).assertEqual(0);
+            expect(third.stats.entryMisses).assertEqual(0);
+            expect(third.stats.groupHits).assertLarger(0);
+            expect(third.stats.entryHits).assertLarger(0);
+        });
+
+        /**
          * 敏感性：暖缓存后施加六类变化，增量产物仍与全量一致
          * （字段编辑/历史增长/分组 customData/结构移动/新增条目/附件池引用）
          */
@@ -210,7 +232,11 @@ export default function KdbxSaveFragmentCacheTest() {
             await buildFullXml(db); // 同步 writeSelf 颜色合并副作用，避免对拍歧义
 
             const root = db.getDefaultGroup();
-            const g1 = root.groups[0];
+            // 注意：Kdbx.create 会先在 root 下建回收站，root.groups[0] 是回收站而非 g1
+            const g1 = root.groups.find((g: kdbxweb.KdbxGroup) => g.name === 'Group 一 <&>');
+            if (!g1) {
+                throw new Error('g1 not found');
+            }
             const g2 = g1.groups[0];
             const e1 = g1.entries[0];
             const e2 = g1.entries[1];

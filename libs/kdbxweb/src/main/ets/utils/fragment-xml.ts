@@ -66,7 +66,8 @@ const MAX_CACHE_CHARS = 32 * 1024 * 1024;
 
 /**
  * save-ready 片段缓存（按对象身份键控，随 Kdbx 实例生灭）。
- * 每轮 begin/end 旋转：本轮未访问的条目（已删除/移出树）在 endRound 后自然淘汰。
+ * 每轮 begin/end 旋转：prev 命中即晋升回 curr，未访问的条目（已删除/移出树）
+ * 在 endRound 后自然淘汰。
  * disabled 后调用方应走全量路径（指纹变化时自动复位重新蓄热）。
  */
 export class SaveFragmentCache {
@@ -108,11 +109,43 @@ export class SaveFragmentCache {
     }
 
     getGroup(group: KdbxGroup, digest: number): XmlFragment | undefined {
-        return SaveFragmentCache.lookup(this.currGroups, this.prevGroups, group, digest);
+        let fragment = this.currGroups.get(group);
+        if (fragment === undefined) {
+            fragment = this.promote(this.currGroups, this.prevGroups, group, digest);
+        }
+        return fragment !== undefined && fragment.digest === digest ? fragment : undefined;
     }
 
     getEntry(entry: KdbxEntry, digest: number): XmlFragment | undefined {
-        return SaveFragmentCache.lookup(this.currEntries, this.prevEntries, entry, digest);
+        let fragment = this.currEntries.get(entry);
+        if (fragment === undefined) {
+            fragment = this.promote(this.currEntries, this.prevEntries, entry, digest);
+        }
+        return fragment !== undefined && fragment.digest === digest ? fragment : undefined;
+    }
+
+    /**
+     * 命中 prev 即晋升：片段迁入本轮 curr（字符账目随迁，不重复计入预算）。
+     * 不晋升的话，未访问对象会在下一次旋转时整体丢失，导致冷暖交替（每两轮才命中一次）。
+     */
+    private promote<T extends object>(
+        curr: Map<T, XmlFragment>,
+        prev: Map<T, XmlFragment> | undefined,
+        obj: T,
+        digest: number
+    ): XmlFragment | undefined {
+        if (prev === undefined) {
+            return undefined;
+        }
+        const fragment = prev.get(obj);
+        if (fragment === undefined || fragment.digest !== digest) {
+            return fragment === undefined ? undefined : fragment;
+        }
+        prev.delete(obj);
+        this.prevChars -= fragment.chars;
+        curr.set(obj, fragment);
+        this.currChars += fragment.chars;
+        return fragment;
     }
 
     putGroup(group: KdbxGroup, fragment: XmlFragment): void {
@@ -143,19 +176,6 @@ export class SaveFragmentCache {
         if (this.currChars + this.prevChars > MAX_CACHE_CHARS) {
             this.disabled = true;
         }
-    }
-
-    private static lookup<T extends object>(
-        curr: Map<T, XmlFragment>,
-        prev: Map<T, XmlFragment> | undefined,
-        obj: T,
-        digest: number
-    ): XmlFragment | undefined {
-        let fragment = curr.get(obj);
-        if (fragment === undefined && prev !== undefined) {
-            fragment = prev.get(obj);
-        }
-        return fragment !== undefined && fragment.digest === digest ? fragment : undefined;
     }
 }
 
