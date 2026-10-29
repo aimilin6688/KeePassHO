@@ -1,5 +1,4 @@
 import KdbxSaveService from '../services/kdbx/KdbxSaveService';
-import { PromptAction } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { ByteUtils, Kdbx, KdbxBinaries, KdbxBinary, KdbxBinaryDiskRef, KdbxBinaryWithHash, KdbxEntry, ProtectedValue } from 'kdbxweb';
 import { KdbxUtils, DateUtils, WindowUtils, CommonUtils, NavigationManager, StringUtils, ResourceManager } from '../common/utils';
@@ -7,6 +6,7 @@ import { PageConstants } from '../common/constants/PageConstants';
 import { FileService } from '../services/FileService';
 import { EntryParam } from '../services/TypeDefined';
 import { EntryViewFieldItem, FieldView } from '../components/EntryViewFieldItem';
+import { EntryHistoryTab, EntryHistoryTabController, EntryHistoryView } from '../components/EntryHistoryTab';
 import { ToastSaveDatabaseCallback } from '../workers/callback/ToastSaveDatabaseCallback';
 import { common } from '@kit.AbilityKit';
 import { OtpExtractionResult } from '../services/otp';
@@ -18,12 +18,6 @@ import { BusinessError, emitter } from '@kit.BasicServicesKit';
 const DOMAIN = 0xFF00;
 const TAG = 'EntryView';
 const DAY_MS: number = 24 * 60 * 60 * 1000;
-
-interface EntryHistoryView {
-  index: number;
-  date: string;
-  historyId: string;
-}
 
 // EntryView页面的Builder函数
 @Builder
@@ -47,12 +41,17 @@ export struct EntryView {
   @State historyEntries: Array<EntryHistoryView> = [];
   @State showHistory: boolean = false;
   @State selectedHistoryIndex: number = -1;
+  @State isHistorySelectMode: boolean = false;
+  @State historySelectedCount: number = 0;
+  @State isAllHistorySelected: boolean = false;
+  private historyTabController: EntryHistoryTabController | null = null;
+  // 当前激活的 Tab 索引（0=字段，1=历史记录），控制顶部管理/全选图标的显隐
+  @State currentTabIndex: number = 0;
   private database: Kdbx | null = null;
-  private promptAction: PromptAction = this.getUIContext().getPromptAction();
   private entryId: string = '';
   private groupId: string = '';
   private onDatabaseUpdate: Callback<emitter.EventData> = (): void => {
-    if (this.selectedHistoryIndex >= 0) {
+    if (this.selectedHistoryIndex >= 0 || this.isHistorySelectMode) {
       return;
     }
     this.loadEntry();
@@ -310,20 +309,22 @@ export struct EntryView {
 
     this.historyEntries = [];
 
-    // 遍历条目的历史记录
+    // 遍历条目的历史记录（lastModTime 为稳定标识，勾选与批量删除一律按它匹配，与数组位置解耦）
     for (let i = 0; i < this.entry.history.length; i++) {
       const historyEntry = this.entry.history[i];
       const date = DateUtils.format(historyEntry.times.lastModTime);
 
       this.historyEntries.push({
         index: i,
-        date,
-        historyId: historyEntry.uuid.id
+        lastModTime: historyEntry.lastModTime,
+        date
       });
     }
 
-    // 按修改时间倒序排序（最新的在前面）
-    this.historyEntries.reverse();
+    // 按修改时间倒序排序（最新的在前面）。
+    // 不用 reverse()：桌面 KeePass 写出的 history 顺序（最新在前）与本应用（最新在后）相反，
+    // 盲目反转会把这些文件显示成最旧在前；按时间排序对任意来源的文件都成立
+    this.historyEntries.sort((a: EntryHistoryView, b: EntryHistoryView): number => b.lastModTime - a.lastModTime);
   }
 
   /**
@@ -454,55 +455,6 @@ export struct EntryView {
   }
 
   /**
-   * 构建历史记录项
-   */
-  @Builder
-  HistoryItem(item: EntryHistoryView) {
-    Row() {
-      // 左侧图标
-      Image($r("app.media.ic_clock"))
-        .width(40)
-        .height(40)
-        .margin({ right: 12 })
-        .fillColor($r('app.color.text_primary'))
-
-      // 中间内容区域
-      Column() {
-        // 版本号
-        Text($r('app.string.history_version', item.index + 1))
-          .fontSize(16)
-          .fontColor($r('app.color.text_primary'))
-          .width('100%')
-          .textAlign(TextAlign.Start)
-          .margin({ bottom: 4 })
-
-        // 修改日期
-        Text(item.date)
-          .fontSize(14)
-          .fontColor($r('app.color.text_secondary'))
-          .width('100%')
-          .textAlign(TextAlign.Start)
-      }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start)
-
-      // 右侧箭头
-      Image($r('app.media.ic_arrow_right'))
-        .width(24)
-        .height(24)
-        .fillColor($r('app.color.text_secondary'))
-    }
-    .width('100%')
-    .backgroundColor($r("app.color.card_bg"))
-    .borderRadius(8)
-    .padding(12)
-    .margin({ bottom: 8 })
-    .onClick(() => {
-      this.viewHistoryDetail(item.index);
-    })
-  }
-
-  /**
    * 条目头部标题颜色（fgColor 非法/未设置时继承默认色，P2-4 M4）
    */
   private getEntryHeaderFgColor(): ResourceColor {
@@ -592,6 +544,14 @@ export struct EntryView {
                 .fontWeight(FontWeight.Medium)
                 .margin({ left: 16 })
                 .fontColor($r('app.color.text_primary'))
+            } else if (this.isHistorySelectMode) {
+              // 选择模式下标题显示已选数量
+              Text(ResourceManager.getString($r('app.string.selected_count'), this.historySelectedCount))
+                .fontSize(22)
+                .fontWeight(FontWeight.Medium)
+                .margin({ left: 16 })
+                .fontColor($r('app.color.text_primary'))
+                .maxLines(1)
             } else {
               Text(KdbxUtils.getFieldValueString(this.entry?.fields, KdbxUtils.FIELD_TITLE) || '')
                 .fontSize(22)
@@ -606,20 +566,50 @@ export struct EntryView {
             Blank()
 
             if (this.selectedHistoryIndex < 0) {
-              Button() {
-                Image($r('app.media.ic_edit'))
-                  .width(28)
-                  .height(28)
-                  .fillColor($r('app.color.text_primary'))
+              // 管理/全选图标：仅在历史记录 Tab 激活且有历史记录时显示；点击进入选择模式，再点全选 ⇄ 取消全选
+              if (this.currentTabIndex === 1 && this.historyEntries.length > 0) {
+                Button() {
+                  if (this.isHistorySelectMode) {
+                    // 全选图标：系统空心圆圈对勾（已全选时切换为实心），点击全选 ⇄ 取消全选
+                    SymbolGlyph(this.isAllHistorySelected ? $r('sys.symbol.checkmark_circle_fill') : $r('sys.symbol.checkmark_circle'))
+                      .fontSize(28)
+                      .fontColor([$r('app.color.primary')])
+                  } else {
+                    Image($r('app.media.ic_check'))
+                      .width(28)
+                      .height(28)
+                      .fillColor($r('app.color.text_primary'))
+                  }
+                }
+                .backgroundColor(Color.Transparent)
+                .width(48)
+                .height(48)
+                .borderRadius(20)
+                .margin({ right: this.isHistorySelectMode ? 16 : 4 })
+                .id('btn_history_manage')
+                .onClick(() => {
+                  // 批量删除逻辑内聚在 EntryHistoryTab，经 controller 驱动：进入选择模式 / 全选 ⇄ 取消全选
+                  this.historyTabController?.onManageIconClick();
+                })
               }
-              .backgroundColor(Color.Transparent)
-              .width(48)
-              .height(48)
-              .borderRadius(20)
-              .margin({ right: 16 })
-              .onClick(() => {
-                this.editEntry();
-              })
+
+              // 编辑图标（选择模式下隐藏，避免与批量操作混淆）
+              if (!this.isHistorySelectMode) {
+                Button() {
+                  Image($r('app.media.ic_edit'))
+                    .width(28)
+                    .height(28)
+                    .fillColor($r('app.color.text_primary'))
+                }
+                .backgroundColor(Color.Transparent)
+                .width(48)
+                .height(48)
+                .borderRadius(20)
+                .margin({ right: 16 })
+                .onClick(() => {
+                  this.editEntry();
+                })
+              }
             }
           }
           .alignItems(VerticalAlign.Center)
@@ -644,7 +634,7 @@ export struct EntryView {
               .fontColor($r('app.color.text_primary'))
           }
           .width('100%')
-          .height('100%')
+          .layoutWeight(1)
           .justifyContent(FlexAlign.Center)
           .backgroundColor($r("app.color.bg_primary"))
         } else if (this.selectedHistoryIndex >= 0) {
@@ -766,52 +756,41 @@ export struct EntryView {
             .tabBar($r('app.string.field_name'))
 
             TabContent() {
-              if (this.historyEntries.length > 0) {
-                List() {
-                  ForEach(this.historyEntries, (item: EntryHistoryView) => {
-                    ListItem() {
-                      this.HistoryItem(item)
-                    }
-                  })
-                  ListItem(){}
-                  .height(40)
+              // 历史记录 Tab（批量删除状态与逻辑全部内聚于组件；本页经 controller 驱动、经回调镜像选择状态并刷新条目）
+              EntryHistoryTab({
+                historyEntries: this.historyEntries,
+                entryId: this.entryId,
+                groupId: this.groupId,
+                resolveDatabase: (): Kdbx | null => this.database,
+                onControllerReady: (controller: EntryHistoryTabController) => {
+                  this.historyTabController = controller;
+                },
+                onSelectModeChanged: (isSelectMode: boolean, selectedCount: number, isAllSelected: boolean) => {
+                  this.isHistorySelectMode = isSelectMode;
+                  this.historySelectedCount = selectedCount;
+                  this.isAllHistorySelected = isAllSelected;
+                },
+                onViewDetail: (index: number) => {
+                  this.viewHistoryDetail(index);
+                },
+                onHistoryDeleted: () => {
+                  this.loadEntry();
                 }
-                .height('100%')
-                .width('100%')
-                .padding({
-                  left: 16,
-                  right: 16,
-                })
-                .layoutWeight(1)
-                .backgroundColor($r("app.color.bg_primary"))
-                .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
-              } else {
-                Column() {
-                  Image($r("app.media.ic_clock"))
-                    .width(80)
-                    .height(80)
-                    .fillColor($r('app.color.text_secondary'))
-                    .opacity(0.5)
-
-                  Text($r('app.string.no_history'))
-                    .fontSize(16)
-                    .fontColor($r('app.color.text_secondary'))
-                    .margin({ top: 16 })
-                }
-                .width('100%')
-                .height('100%')
-                .justifyContent(FlexAlign.Center)
-                .backgroundColor($r("app.color.bg_primary"))
-              }
+              })
             }
             .tabBar($r('app.string.history_record'))
             .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
           }
+          // Tabs 占顶部导航栏以外的剩余高度（layoutWeight），避免 height('100%') 与 48vp 顶栏叠加溢出、
+          // 导致锚定 Tabs 底部的悬浮操作栏被推出屏幕外
           .width('100%')
-          .height('100%')
+          .layoutWeight(1)
           .barMode(BarMode.Fixed)
           .barWidth('100%')
           .barHeight(48) // Tab 标签页高度，确保文字完整显示
+          .onChange((index: number) => {
+            this.currentTabIndex = index;
+          })
         }
       }
       .width('100%')

@@ -4,10 +4,12 @@
  */
 @Component
 export struct SelectionModeBar {
-  /** 是否存在选中项（控制移动/删除按钮可用性） */
-  hasSelection: boolean = false;
+  /** 是否存在选中项（控制移动/删除按钮可用性；@Prop 装饰，选中集变化时由父组件同步更新） */
+  @Prop hasSelection: boolean = false;
   /** 是否显示"恢复到原位置"按钮（回收站分组内批量恢复） */
   showRestore: boolean = false;
+  /** 是否显示"移动"按钮（默认显示；历史记录批量删除场景传 false 隐藏） */
+  showMove: boolean = true;
   /** 批量恢复到原位置回调 */
   onBatchRestore: () => void = (): void => {
   };
@@ -42,19 +44,21 @@ export struct SelectionModeBar {
         }
 
         // 移动按钮
-        Button($r('app.string.move_button_text'))
-          .layoutWeight(1)
-          .height(40)
-          .margin({ right: 8 })
-          .borderRadius(20)
-          .backgroundColor($r("app.color.button_bg_blue"))
-          .fontColor($r("app.color.button_text_blue"))
-          .enabled(this.hasSelection)
-          .opacity(this.hasSelection ? 1 : 0.5)
-          .id('btn_batch_move')
-          .onClick(() => {
-            this.onBatchMove();
-          })
+        if (this.showMove) {
+          Button($r('app.string.move_button_text'))
+            .layoutWeight(1)
+            .height(40)
+            .margin({ right: 8 })
+            .borderRadius(20)
+            .backgroundColor($r("app.color.button_bg_blue"))
+            .fontColor($r("app.color.button_text_blue"))
+            .enabled(this.hasSelection)
+            .opacity(this.hasSelection ? 1 : 0.5)
+            .id('btn_batch_move')
+            .onClick(() => {
+              this.onBatchMove();
+            })
+        }
 
         // 删除按钮
         Button($r('app.string.delete_button_text'))

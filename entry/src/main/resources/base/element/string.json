@@ -1137,6 +1137,14 @@
       "value": "History Record"
     },
     {
+      "name": "selected_count",
+      "value": "%d selected"
+    },
+    {
+      "name": "history_batch_delete_confirm_message",
+      "value": "Are you sure you want to delete %d history entries?"
+    },
+    {
       "name": "rollback_button_text",
       "value": "Rollback"
     },

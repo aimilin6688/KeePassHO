@@ -1125,6 +1125,14 @@
       "value": "历史记录"
     },
     {
+      "name": "selected_count",
+      "value": "已选 %d 条"
+    },
+    {
+      "name": "history_batch_delete_confirm_message",
+      "value": "确定要删除 %d 条历史记录吗？"
+    },
+    {
       "name": "rollback_button_text",
       "value": "还原"
     },
