@@ -1247,13 +1247,14 @@ export struct Password {
     if (AuthType.isKeyfileOnly(this.authTypeInfo)) {
       return;
     }
-    try {
-      setTimeout(() => {
+    setTimeout(() => {
+      try {
         this.focusController.requestFocus('input_password');
-      });
-    } catch (error) {
-      hilog.error(DOMAIN, TAG, 'PasswordInput con not get focus: %{public}s', error?.message);
-    }
+      } catch (error) {
+        // 150003：组件未挂载/不可见/禁用（如页面转场未完成）时焦点请求失败，不影响功能
+        hilog.error(DOMAIN, TAG, 'PasswordInput can not get focus: %{public}s', error?.message);
+      }
+    });
   }
 
   build() {
