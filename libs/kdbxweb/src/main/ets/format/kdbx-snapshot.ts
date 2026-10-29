@@ -74,22 +74,46 @@ export class KdbxSnapshot {
         );
     }
 
-    static save(kdbx: Kdbx): Promise<ArrayBuffer> {
-        return kdbx.credentials.ready.then(() => {
+    static save(kdbx: Kdbx, onProgress?: (percent: number) => void): Promise<ArrayBuffer> {
+        return kdbx.credentials.ready.then(async () => {
             const ctx = new KdbxContext({ kdbx });
             ctx.exportXml = false;
             ctx.snapshot = true;
+            // 主线程时间片让出：大库快照构建/序列化分块推进，规避 6s 冻结看门狗。
+            // 延迟必须 ≥1ms：libuv uv__run_timers 以迭代开始的旧 loop->time 为基准，
+            // delay=0 的新计时器在同一计时器相位内立即触发并无限链式执行，
+            // 事件循环被饿死（真机 THREAD_BLOCK_6S 实证）；4ms 可靠退出相位。
+            const yieldFn = (): Promise<void> => new Promise<void>((resolve) => {
+                setTimeout(resolve, 4);
+            });
+            const buildStart = Date.now();
             try {
-                kdbx.buildXml(ctx);
+                await kdbx.buildXmlChunked(ctx, yieldFn, (done: number, total: number) => {
+                    if (onProgress) {
+                        const percent = total > 0 ? Math.round((done / total) * 70) : 70;
+                        onProgress(Math.min(70, percent));
+                    }
+                });
             } finally {
                 ctx.snapshot = false;
             }
+            const buildElapsed = Math.max(Date.now() - buildStart, 1);
             if (!kdbx.xml) {
                 throw new KdbxError(ErrorCodes.InvalidState, 'no xml');
             }
-            XmlUtils.unprotectValues(kdbx.xml.documentElement);
-            const xml = XmlUtils.serializeToStringFast(kdbx.xml);
-            XmlUtils.protectUnprotectedValues(kdbx.xml.documentElement);
+            // 融合反保护的分块序列化：只读 DOM，省去独立 unprotect/protect 两遍遍历
+            // （快照文档序列化后即弃，重保护遍历纯浪费）；序列化进度以 buildXml
+            // 耗时为代理估算（两阶段节点规模同源，误差仅影响 HUD 百分比观感）
+            const serializeStart = Date.now();
+            const serializeYield = (): Promise<void> => {
+                if (onProgress) {
+                    const elapsed = Date.now() - serializeStart;
+                    const percent = 70 + Math.round((elapsed / Math.max(buildElapsed, 100)) * 27);
+                    onProgress(Math.min(97, percent));
+                }
+                return yieldFn();
+            };
+            const xml = await XmlUtils.serializeUnprotectedToStringChunked(kdbx.xml, serializeYield);
             kdbx.xml = undefined;
 
             const headerStm = new BinaryStream();
@@ -160,6 +184,9 @@ export class KdbxSnapshot {
                     bytes.set(new Uint8Array(payload), pos);
                     pos += payload.byteLength;
                 }
+            }
+            if (onProgress) {
+                onProgress(100);
             }
             return out;
         });

@@ -428,14 +428,16 @@ export class KdbxXmlPullParser {
                 return Promise.resolve();
             }
             // 进度模式下周期让出事件循环（macrotask 边界）并上报百分比：
-            // 内存解包缓冲以微任务连续供块，不让出则计时器/渲染队列被饿死
+            // 内存解包缓冲以微任务连续供块，不让出则计时器/渲染队列被饿死。
+            // 延迟必须 ≥1ms：libuv 同一计时器相位内 delay=0 的新计时器会立即
+            // 链式触发，无法真正退出相位（真机 THREAD_BLOCK_6S 实证）
             if (this.progress) {
                 const now = Date.now();
                 if (now - this.lastProgressAt >= (this.progress.intervalMs ?? 150)) {
                     this.lastProgressAt = now;
                     this.reportProgress();
                     return new Promise<void>((resolve: (value: void) => void) => {
-                        setTimeout(resolve, 0);
+                        setTimeout(resolve, 4);
                     }).then(() => this.fillAndProcess());
                 }
             }

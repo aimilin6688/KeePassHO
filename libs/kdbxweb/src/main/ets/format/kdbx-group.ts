@@ -98,6 +98,20 @@ export class KdbxGroup {
     }
 
     write(parentNode: Node, ctx: KdbxContext): void {
+        const node = this.writeSelf(parentNode, ctx);
+        for (const group of this.groups) {
+            group.write(node, ctx);
+        }
+        for (const entry of this.entries) {
+            entry.write(node, ctx);
+        }
+    }
+
+    /**
+     * 写出分组自身字段（不含子分组/条目递归），返回分组节点：
+     * 供 buildXmlChunked 工作队列逐任务挂接子节点（主线程分块路径）
+     */
+    writeSelf(parentNode: Node, ctx: KdbxContext): Element {
         const node = XmlUtils.addChildNode(parentNode, XmlNames.Elem.Group);
         XmlUtils.setUuid(XmlUtils.addChildNode(node, XmlNames.Elem.Uuid), this.uuid);
         XmlUtils.setText(XmlUtils.addChildNode(node, XmlNames.Elem.Name), this.name);
@@ -172,12 +186,7 @@ export class KdbxGroup {
             XmlUtils.addChildNode(node, XmlNames.Elem.LastTopVisibleEntry),
             this.lastTopVisibleEntry
         );
-        for (const group of this.groups) {
-            group.write(node, ctx);
-        }
-        for (const entry of this.entries) {
-            entry.write(node, ctx);
-        }
+        return node;
     }
 
     *allGroups(): IterableIterator<KdbxGroup> {

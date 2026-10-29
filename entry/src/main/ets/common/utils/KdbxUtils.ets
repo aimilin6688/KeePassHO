@@ -342,13 +342,15 @@ export class KdbxUtils {
   /**
    * 将对象转换为ArrayBuffer（KPSN 二进制快照：条目树XML仅含附件Ref + 原始二进制附件池 + 文件头）
    * @param kdbx KDBX对象
+   * @param onProgress 保存进度百分比回调（0-100，主线程 HUD 刷新）
    */
-  public static async kdbxToArrayBuffer(kdbx: Kdbx | ArrayBuffer): Promise<ArrayBuffer> {
+  public static async kdbxToArrayBuffer(kdbx: Kdbx | ArrayBuffer,
+    onProgress?: (percent: number) => void): Promise<ArrayBuffer> {
     if (kdbx instanceof ArrayBuffer) {
       return Promise.resolve(kdbx);
     }
     const startTime = Date.now();
-    return kdbx.saveSnapshot().then((buffer: ArrayBuffer) => {
+    return kdbx.saveSnapshot(onProgress).then((buffer: ArrayBuffer) => {
       hilog.info(DOMAIN, TAG, 'kdbx to array buffer (KPSN serialize) time: %{public}d ms', Date.now() - startTime);
       return buffer;
     });

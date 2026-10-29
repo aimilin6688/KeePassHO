@@ -605,11 +605,13 @@ export default class KdbxSaveService {
     DatabaseWorkerFactory.attachCachePolicy(req);
 
     try {
-      // 主线程 KPSN 序列化（kdbxToArrayBuffer）是同步重负载，期间渲染管线被阻塞：
-      // 先显示"正在准备保存"并等 HUD 上屏（showLoadingRendered 让出事件循环）再进入序列化，
-      // 序列化结束即关闭（后续 Worker 阶段消息经 ToastSaveDatabaseCallback 重新点亮 HUD）
+      // 主线程 KPSN 序列化（kdbxToArrayBuffer）已分块化：构建/序列化按时间片
+      // 宏任务让出（规避 6s 冻结看门狗），HUD 随 onProgress 更新保存百分比
       await LoadingDialog.showLoadingRendered(ResourceManager.getString($r('app.string.save_preparing')));
-      req.data = await KdbxUtils.kdbxToArrayBuffer(req.data);
+      const preparingText = ResourceManager.getString($r('app.string.save_preparing'));
+      req.data = await KdbxUtils.kdbxToArrayBuffer(req.data, (percent: number) => {
+        LoadingDialog.updateLoading(preparingText + ' ' + percent + '%');
+      });
       LoadingDialog.hideLoading();
       KdbxSaveService.saveDatabaseWorker(dbFileParam, req, callback, release);
     } catch (error) {

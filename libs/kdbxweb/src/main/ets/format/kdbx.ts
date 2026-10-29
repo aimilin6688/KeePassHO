@@ -22,6 +22,21 @@ import { KdbxContext } from './kdbx-context';
 import { KdbxSnapshot } from './kdbx-snapshot';
 import { Document, Element , Node} from '@xmldom/xmldom';
 
+interface BuildXmlTask {
+    isGroup: boolean;
+    group?: KdbxGroup;
+    entry?: KdbxEntry;
+    parent: Element;
+}
+
+function countGroupItems(group: KdbxGroup): number {
+    let count = 1 + group.entries.length;
+    for (const sub of group.groups) {
+        count += countGroupItems(sub);
+    }
+    return count;
+}
+
 export interface KdbxEditState {
     entries?: { [name: string]: KdbxEntryEditState };
     meta?: KdbxMetaEditState;
@@ -160,9 +175,10 @@ export class Kdbx {
 
     /**
      * Save the db as a KPSN binary snapshot (cross-thread transfer format)
+     * @param onProgress 保存进度百分比回调（0-100，主线程 HUD 刷新）
      */
-    saveSnapshot(): Promise<ArrayBuffer> {
-        return KdbxSnapshot.save(this);
+    saveSnapshot(onProgress?: (percent: number) => void): Promise<ArrayBuffer> {
+        return KdbxSnapshot.save(this, onProgress);
     }
 
     /**
@@ -804,6 +820,65 @@ export class Kdbx {
         const delObjNode = XmlUtils.addChildNode(rootNode, XmlNames.Elem.DeletedObjects);
         for (const d of this.deletedObjects) {
             d.write(delObjNode, ctx);
+        }
+        this.xml = xml;
+    }
+
+    /**
+     * 分块构建 XML（主线程 KPSN 快照路径）：工作队列逐分组/条目写出 + 时间片
+     * 宏任务让出，避免大库 buildXml 主线程 6s 阻塞冻结。
+     * 每个父节点下子节点追加顺序与 buildXml 一致（分组先于条目，各自保持原序），
+     * 产出的文档树与 buildXml 完全一致。
+     */
+    async buildXmlChunked(
+        ctx: KdbxContext,
+        yieldFn: () => Promise<void>,
+        onProgress?: (done: number, total: number) => void
+    ): Promise<void> {
+        const xml = XmlUtils.create(XmlNames.Elem.DocNode);
+        this.meta.write(xml.documentElement, ctx);
+        const rootNode = XmlUtils.addChildNode(xml.documentElement, XmlNames.Elem.Root);
+        let total = 0;
+        for (const g of this.groups) {
+            total += countGroupItems(g);
+        }
+        const tasks: BuildXmlTask[] = [];
+        for (const g of this.groups) {
+            tasks.push({ isGroup: true, group: g, parent: rootNode });
+        }
+        let cursor = 0;
+        let done = 0;
+        let lastYield = Date.now();
+        while (cursor < tasks.length) {
+            const task = tasks[cursor];
+            cursor++;
+            if (task.isGroup && task.group) {
+                const group = task.group;
+                const node = group.writeSelf(task.parent, ctx);
+                for (const sub of group.groups) {
+                    tasks.push({ isGroup: true, group: sub, parent: node });
+                }
+                for (const entry of group.entries) {
+                    tasks.push({ isGroup: false, entry: entry, parent: node });
+                }
+            } else if (!task.isGroup && task.entry) {
+                task.entry.write(task.parent, ctx);
+            }
+            done++;
+            if ((done & 63) === 0 && Date.now() - lastYield >= 50) {
+                lastYield = Date.now();
+                if (onProgress) {
+                    onProgress(done, total);
+                }
+                await yieldFn();
+            }
+        }
+        const delObjNode = XmlUtils.addChildNode(rootNode, XmlNames.Elem.DeletedObjects);
+        for (const d of this.deletedObjects) {
+            d.write(delObjNode, ctx);
+        }
+        if (onProgress) {
+            onProgress(total, total);
         }
         this.xml = xml;
     }

@@ -461,13 +461,94 @@ export function serializeToStringFast(doc: Document): string {
 }
 
 /**
+ * DOM→字符串分块序列化器（KPSN 快照主线程路径）。
+ * 融合 unprotectValues 语义：Protected 节点直接输出 ProtectedInMemPlainXml
+ * 明文（属性位次序与 unprotectValues+serializeToStringFast 逐字节一致），
+ * 只读不改 DOM，省去独立反保护/重保护两遍遍历（快照文档序列化后即弃）。
+ * 迭代显式栈消除递归，时间片周期宏任务让出，避免大库主线程 6s 阻塞冻结。
+ */
+export function serializeUnprotectedToStringChunked(
+  doc: Document,
+  yieldFn: () => Promise<void>
+): Promise<string> {
+  const chunks: string[] = ['<?xml version="1.0" encoding="utf-8" standalone="yes"?>'];
+  // 栈元素：Node=待访问节点；string=直推输出（闭合标签哨兵）
+  const stack: Array<Node | string> = [doc];
+  let processed = 0;
+  let lastYield = Date.now();
+
+  const step = (): Promise<string> => {
+    while (stack.length > 0) {
+      const item = stack.pop() as Node | string;
+      if (typeof item === 'string') {
+        chunks.push(item);
+        continue;
+      }
+      const node: Node = item;
+      const nodeType = node.nodeType;
+      if (nodeType === 1 /* ELEMENT_NODE */) {
+        const el = node as Element;
+        const pv = (el as any).protectedValue as ProtectedValue | undefined;
+        if (pv !== undefined && strToBoolean(el.getAttribute(XmlNames.Attr.Protected))) {
+          chunks.push('<' + el.tagName);
+          const attrs = el.attributes;
+          for (let i = 0; i < attrs.length; i++) {
+            const attr = attrs[i];
+            if (attr.name !== XmlNames.Attr.Protected) {
+              chunks.push(' ' + attr.name + '="' + escapeAttr(attr.value) + '"');
+            }
+          }
+          chunks.push(' ' + XmlNames.Attr.ProtectedInMemPlainXml + '="True"');
+          const text = el.nodeName === XmlNames.Elem.Binary ? pv.toBase64() : pv.getText();
+          if (text) {
+            chunks.push('>' + escapeText(text) + '</' + el.tagName + '>');
+          } else {
+            chunks.push('/>');
+          }
+        } else {
+          chunks.push('<' + el.tagName);
+          const attrs = el.attributes;
+          for (let i = 0; i < attrs.length; i++) {
+            const attr = attrs[i];
+            chunks.push(' ' + attr.name + '="' + escapeAttr(attr.value) + '"');
+          }
+          if (el.childNodes.length === 0) {
+            chunks.push('/>');
+          } else {
+            chunks.push('>');
+            stack.push('</' + el.tagName + '>');
+            for (let i = el.childNodes.length - 1; i >= 0; i--) {
+              stack.push(el.childNodes[i]);
+            }
+          }
+        }
+      } else if (nodeType === 9 /* DOCUMENT_NODE */) {
+        for (let i = node.childNodes.length - 1; i >= 0; i--) {
+          stack.push(node.childNodes[i]);
+        }
+      } else if (nodeType === 3 /* TEXT_NODE */) {
+        chunks.push(escapeText(node.textContent || ''));
+      }
+      // Comment / other: 跳过（KDBX XML 不含注释）
+      processed++;
+      if ((processed & 255) === 0 && Date.now() - lastYield >= 50) {
+        lastYield = Date.now();
+        return yieldFn().then(() => step());
+      }
+    }
+    return Promise.resolve(chunks.join(''));
+  };
+  return step();
+}
+
+/**
  * DOM→文件分块序列化器（S6-f：消除 XML 字符串峰值 ③b/③c）
  * 8MB 缓冲 flush，递归遍历 DOM 写 UTF-8 字节到 fd；
  * 产出与 serialize(doc) 语义等价（Kdbx.load 可解析），非字节相同。
  * 调用方须先 updateProtectedValuesSalt（ProtectedValue textContent 已设为 base64）。
  * @param doc DOM 文档
  * @param fd 目标文件描述符
- * @param yieldBetweenFlushes 每次 flush 后强制宏任务让出（setTimeout(0)，供主线程
+ * @param yieldBetweenFlushes 每次 flush 后强制宏任务让出（setTimeout(≥1ms)，供主线程
  *        协作式渲染；Worker 侧保持 false 免付无谓延迟。当前调用点均在保存 Worker，
  *        供二期 X0 直传（主线程产 XML）启用）
  */
@@ -480,11 +561,11 @@ export function serializeToFile(doc: Document, fd: number, yieldBetweenFlushes =
       return Promise.resolve();
     }
     return new Promise<void>((resolve: () => void) => {
-      setTimeout(resolve, 0);
+        setTimeout(resolve, 4);
     });
-  };
+};
 
-  const flush = (): Promise<void> => {
+const flush = (): Promise<void> => {
     if (pending.length === 0) {
       return Promise.resolve();
     }
