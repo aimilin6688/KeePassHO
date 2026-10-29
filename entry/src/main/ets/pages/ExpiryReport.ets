@@ -1,6 +1,6 @@
 import { Kdbx, KdbxEntry } from 'kdbxweb';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { DateUtils, KdbxUtils, NavigationManager, ResourceManager } from '../common/utils';
+import { KdbxUtils, NavigationManager, ResourceManager } from '../common/utils';
 import { PageConstants } from '../common/constants/PageConstants';
 import { FileService } from '../services/FileService';
 import { EntryParam } from '../services/TypeDefined';
@@ -11,7 +11,7 @@ const DOMAIN = 0xFF00;
 const TAG = 'ExpiryReport';
 
 /**
- * 到期报表行视图模型
+ * 到期报表行视图模型（渲染所需字段全部在构建期预计算，避免 build 内重复解析）
  */
 class ExpiryReportRow {
   entry: KdbxEntry;
@@ -21,13 +21,66 @@ class ExpiryReportRow {
   remainingDays: number = 0;
   /** 剩余天数本地化文案（加载时预生成，避免 build 内格式化） */
   remainingText: string = '';
+  /** 预计算：条目图标（已过期用占位图标，否则按条目图标解析） */
+  icon: ResourceStr;
+  /** 预计算：是否已过期（图标与标题删除线共用） */
+  isExpired: boolean;
+  /** 预计算：前景色（条目 fgColor 或默认主文本色，标题与箭头共用） */
+  fgColor: ResourceColor;
+  /** 预计算：卡片背景色（条目 bgColor 或默认卡片色） */
+  bgColor: ResourceColor;
 
-  constructor(entry: KdbxEntry, title: string, username: string, remainingDays: number, remainingText: string) {
+  constructor(entry: KdbxEntry, title: string, username: string, remainingDays: number, remainingText: string,
+    icon: ResourceStr, isExpired: boolean, fgColor: ResourceColor, bgColor: ResourceColor) {
     this.entry = entry;
     this.title = title;
     this.username = username;
     this.remainingDays = remainingDays;
     this.remainingText = remainingText;
+    this.icon = icon;
+    this.isExpired = isExpired;
+    this.fgColor = fgColor;
+    this.bgColor = bgColor;
+  }
+}
+
+/**
+ * 到期报表列表数据源（LazyForEach 懒加载）：按需创建 ListItem，
+ * 避免大列表 ForEach 一次性创建全部组件节点导致的加载缓慢与内存占用
+ */
+class ExpiryReportDataSource implements IDataSource {
+  private listeners: Array<DataChangeListener> = [];
+  private rows: Array<ExpiryReportRow> = [];
+
+  totalCount(): number {
+    return this.rows.length;
+  }
+
+  getData(index: number): ExpiryReportRow {
+    return this.rows[index];
+  }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    if (this.listeners.indexOf(listener) < 0) {
+      this.listeners.push(listener);
+    }
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    const index: number = this.listeners.indexOf(listener);
+    if (index >= 0) {
+      this.listeners.splice(index, 1);
+    }
+  }
+
+  /**
+   * 整体替换数据并通知 LazyForEach 重建（键值不变的项复用已有组件）
+   */
+  reload(rows: Array<ExpiryReportRow>): void {
+    this.rows = rows;
+    for (const listener of this.listeners) {
+      listener.onDataReloaded();
+    }
   }
 }
 
@@ -44,10 +97,18 @@ export function ExpiryReportBuilder(name: string, param: Object): void {
  * 到期报表页（M1 条目到期提醒）：解锁横幅「查看」进入，
  * 分「已过期 / 即将到期」两段展示，按剩余天数排序，支持搜索过滤，
  * 点击条目跳转条目详情。条目卡片样式与边距对齐 TotpView。
+ *
+ * 加载性能：首帧先渲染 loading（setTimeout 让出首帧），行数据分批构建、
+ * 批间让出主线程避免长任务掉帧；渲染字段（图标/颜色/删除线）构建期预计算；
+ * 搜索输入防抖，减少逐键全量过滤。
  */
 @Component
 struct ExpiryReport {
   private static readonly DAY_MS: number = 24 * 60 * 60 * 1000;
+  /** 行构建分批大小：批间 setTimeout(0) 让出主线程渲染帧 */
+  private static readonly ROW_BATCH_SIZE: number = 150;
+  /** 搜索防抖间隔（毫秒） */
+  private static readonly SEARCH_DEBOUNCE_MS: number = 200;
   private navPathStack: NavPathStack = NavigationManager.getInstance().getNavPathStack()!;
   @State isLoading: boolean = true;
   @State isSearching: boolean = false;
@@ -56,10 +117,16 @@ struct ExpiryReport {
   @State activeTab: number = 0;
   @State expiredRows: Array<ExpiryReportRow> = [];
   @State expiringRows: Array<ExpiryReportRow> = [];
-  @State visibleRows: Array<ExpiryReportRow> = [];
+  /** 列表懒加载数据源（LazyForEach 按需创建，实例保持稳定不复用重建） */
+  private dataSource: ExpiryReportDataSource = new ExpiryReportDataSource();
+  /** 当前过滤后可见行数（驱动空态判断） */
+  @State visibleCount: number = 0;
   @State expiredTabText: string = '';
   @State expiringTabText: string = '';
   private remindDays: number = SettingsService.KEY_SECURITY_EXPIRE_REMIND_DAYS_DEFAULT;
+  /** 加载令牌：递增使旧的分批加载作废，避免页面卸载/重复加载后旧批次写入 */
+  private loadToken: number = 0;
+  private searchDebounceId: number = -1;
 
   aboutToAppear(): void {
     this.loadReport();
@@ -70,11 +137,30 @@ struct ExpiryReport {
     this.loadReport();
   }
 
+  aboutToDisappear(): void {
+    // 作废未完成的分批加载与防抖任务
+    this.loadToken++;
+    if (this.searchDebounceId >= 0) {
+      clearTimeout(this.searchDebounceId);
+      this.searchDebounceId = -1;
+    }
+  }
+
   /**
-   * 加载到期报表数据
+   * 加载到期报表数据：先让首帧渲染 loading，再执行扫描与行构建
    */
   private loadReport(): void {
+    const token: number = ++this.loadToken;
     this.isLoading = true;
+    setTimeout((): void => {
+      this.doLoad(token);
+    }, 0);
+  }
+
+  private doLoad(token: number): void {
+    if (token !== this.loadToken) {
+      return;
+    }
     try {
       const dbFileParam = FileService.getInstance().getDbFileParam();
       const database: Kdbx | null = dbFileParam.database ?? null;
@@ -86,27 +172,50 @@ struct ExpiryReport {
       this.remindDays = SettingsService.getExpireRemindDays();
       const result: ExpiryRemindResult = ExpiryRemindService.collectExpiringEntries(database, this.remindDays);
       const now: number = Date.now();
-      this.expiredRows = result.expiredEntries.map((entry: KdbxEntry): ExpiryReportRow => {
-        return ExpiryReport.buildRow(entry, now, true);
+      const expiredRows: Array<ExpiryReportRow> = [];
+      const expiringRows: Array<ExpiryReportRow> = [];
+      this.buildRowsChunked(token, result.expiredEntries, expiredRows, true, 0, now, (): void => {
+        this.buildRowsChunked(token, result.expiringEntries, expiringRows, false, 0, now, (): void => {
+          expiredRows.sort((a: ExpiryReportRow, b: ExpiryReportRow): number => a.remainingDays - b.remainingDays);
+          expiringRows.sort((a: ExpiryReportRow, b: ExpiryReportRow): number => a.remainingDays - b.remainingDays);
+          this.expiredRows = expiredRows;
+          this.expiringRows = expiringRows;
+          this.expiredTabText = ResourceManager.getString($r('app.string.expiry_report_tab_expired'), expiredRows.length);
+          this.expiringTabText = ResourceManager.getString($r('app.string.expiry_report_tab_expiring'), expiringRows.length);
+          this.applyFilter();
+          this.isLoading = false;
+          hilog.info(DOMAIN, TAG, 'Expiry report loaded: expired=%{public}d, expiring=%{public}d',
+            expiredRows.length, expiringRows.length);
+        });
       });
-      this.expiringRows = result.expiringEntries.map((entry: KdbxEntry): ExpiryReportRow => {
-        return ExpiryReport.buildRow(entry, now, false);
-      });
-      this.expiredRows.sort((a: ExpiryReportRow, b: ExpiryReportRow): number => a.remainingDays - b.remainingDays);
-      this.expiringRows.sort((a: ExpiryReportRow, b: ExpiryReportRow): number => a.remainingDays - b.remainingDays);
-      this.expiredTabText = ResourceManager.getString($r('app.string.expiry_report_tab_expired'), this.expiredRows.length);
-      this.expiringTabText = ResourceManager.getString($r('app.string.expiry_report_tab_expiring'), this.expiringRows.length);
-      this.applyFilter();
-      hilog.info(DOMAIN, TAG, 'Expiry report loaded: expired=%{public}d, expiring=%{public}d',
-        this.expiredRows.length, this.expiringRows.length);
     } catch (error) {
       hilog.error(DOMAIN, TAG, 'Failed to load expiry report: %{public}s', `${error}`);
-    } finally {
       this.isLoading = false;
     }
   }
 
-  private static buildRow(entry: KdbxEntry, now: number, expired: boolean): ExpiryReportRow {
+  /**
+   * 分批构建行视图模型：每批 ROW_BATCH_SIZE 条，批间让出主线程，避免大库一次构建造成 UI 卡顿
+   */
+  private buildRowsChunked(token: number, source: KdbxEntry[], target: Array<ExpiryReportRow>, expired: boolean,
+    index: number, now: number, done: () => void): void {
+    if (token !== this.loadToken) {
+      return;
+    }
+    const end: number = Math.min(index + ExpiryReport.ROW_BATCH_SIZE, source.length);
+    for (let i: number = index; i < end; i++) {
+      target.push(ExpiryReport.buildRow(source[i], now));
+    }
+    if (end < source.length) {
+      setTimeout((): void => {
+        this.buildRowsChunked(token, source, target, expired, end, now, done);
+      }, 0);
+    } else {
+      done();
+    }
+  }
+
+  private static buildRow(entry: KdbxEntry, now: number): ExpiryReportRow {
     const title: string = KdbxUtils.getFieldValueString(entry.fields, KdbxUtils.FIELD_TITLE);
     const username: string = KdbxUtils.getFieldValueString(entry.fields, KdbxUtils.FIELD_USERNAME);
     const expiryTime: Date | undefined = entry.times.expiryTime;
@@ -114,30 +223,62 @@ struct ExpiryReport {
     if (expiryTime) {
       remainingDays = Math.ceil((expiryTime.getTime() - now) / ExpiryReport.DAY_MS);
     }
+    const isExpired: boolean = entry.times.expires === true && expiryTime !== undefined && expiryTime.getTime() <= now;
     let remainingText: string = '';
-    if (expired) {
+    if (isExpired) {
       remainingText = ResourceManager.getString($r('app.string.expiry_report_expired_days'), Math.max(1, -remainingDays));
     } else if (remainingDays <= 0) {
       remainingText = ResourceManager.getString($r('app.string.expiry_report_expires_today'));
     } else {
       remainingText = ResourceManager.getString($r('app.string.expiry_report_expiring_days'), remainingDays);
     }
-    return new ExpiryReportRow(entry, title, username, remainingDays, remainingText);
+    const icon: ResourceStr = isExpired ? $r('app.media.C45_Expired') :
+      KdbxUtils.getIcon(entry.icon, entry.customIcon, $r('app.media.ic_file'));
+    const fgColor: ResourceColor = entry.fgColor || $r('app.color.text_primary');
+    const bgColor: ResourceColor = entry.bgColor || $r('app.color.card_bg');
+    return new ExpiryReportRow(entry, title, username, remainingDays, remainingText, icon, isExpired, fgColor, bgColor);
   }
 
   /**
-   * 按当前页签与搜索词过滤行
+   * 按当前页签与搜索词过滤行，结果写入懒加载数据源（整体 reload，键值不变项复用组件）
    */
   private applyFilter(): void {
     const keyword: string = this.searchText.trim().toLowerCase();
     const source: Array<ExpiryReportRow> = this.activeTab === 0 ? this.expiredRows : this.expiringRows;
+    let visible: Array<ExpiryReportRow>;
     if (keyword.length === 0) {
-      this.visibleRows = [...source];
-      return;
+      visible = source;
+    } else {
+      visible = source.filter((row: ExpiryReportRow): boolean => {
+        return row.title.toLowerCase().includes(keyword) || row.username.toLowerCase().includes(keyword);
+      });
     }
-    this.visibleRows = source.filter((row: ExpiryReportRow): boolean => {
-      return row.title.toLowerCase().includes(keyword) || row.username.toLowerCase().includes(keyword);
-    });
+    this.dataSource.reload(visible);
+    this.visibleCount = visible.length;
+  }
+
+  /**
+   * 搜索防抖：输入停顿后统一过滤，避免逐键全量过滤造成输入卡顿
+   */
+  private scheduleFilter(): void {
+    if (this.searchDebounceId >= 0) {
+      clearTimeout(this.searchDebounceId);
+    }
+    this.searchDebounceId = setTimeout((): void => {
+      this.searchDebounceId = -1;
+      this.applyFilter();
+    }, ExpiryReport.SEARCH_DEBOUNCE_MS);
+  }
+
+  /**
+   * 立即过滤（取消待执行的防抖任务）
+   */
+  private applyFilterNow(): void {
+    if (this.searchDebounceId >= 0) {
+      clearTimeout(this.searchDebounceId);
+      this.searchDebounceId = -1;
+    }
+    this.applyFilter();
   }
 
   /**
@@ -173,7 +314,7 @@ struct ExpiryReport {
                 .padding({ left: 10, right: 10 })
                 .onChange((value: string) => {
                   this.searchText = value;
-                  this.applyFilter();
+                  this.scheduleFilter();
                 })
               Button($r('app.string.cancel_button_text'))
                 .width(70)
@@ -187,7 +328,7 @@ struct ExpiryReport {
                 .onClick(() => {
                   this.isSearching = false;
                   this.searchText = '';
-                  this.applyFilter();
+                  this.applyFilterNow();
                 })
             }
             .width('100%')
@@ -234,7 +375,7 @@ struct ExpiryReport {
             .backgroundColor(this.activeTab === 0 ? $r('app.color.button_bg_blue') : $r('app.color.bg_secondary'))
             .onClick(() => {
               this.activeTab = 0;
-              this.applyFilter();
+              this.applyFilterNow();
             })
           Text(this.expiringTabText)
             .fontSize(14)
@@ -247,7 +388,7 @@ struct ExpiryReport {
             .backgroundColor(this.activeTab === 1 ? $r('app.color.button_bg_blue') : $r('app.color.bg_secondary'))
             .onClick(() => {
               this.activeTab = 1;
-              this.applyFilter();
+              this.applyFilterNow();
             })
         }
         .width('100%')
@@ -264,7 +405,7 @@ struct ExpiryReport {
           .width('100%')
           .layoutWeight(1)
           .justifyContent(FlexAlign.Center)
-        } else if (this.visibleRows.length === 0) {
+        } else if (this.visibleCount === 0) {
           Column() {
             Image($r('app.media.ic_empty'))
               .width(100)
@@ -280,12 +421,11 @@ struct ExpiryReport {
           .justifyContent(FlexAlign.Center)
         } else {
           List({ space: 8 }) {
-            ForEach(this.visibleRows, (row: ExpiryReportRow) => {
+            LazyForEach(this.dataSource, (row: ExpiryReportRow) => {
               ListItem() {
                 Stack({ alignContent: Alignment.TopEnd }) {
                   Row() {
-                    Image(DateUtils.isExpired(row.entry.times.expires, row.entry.times.expiryTime) ? $r('app.media.C45_Expired') :
-                      KdbxUtils.getIcon(row.entry.icon, row.entry.customIcon, $r('app.media.ic_file')))
+                    Image(row.icon)
                       .width(36)
                       .height(36)
                       .margin({
@@ -302,10 +442,9 @@ struct ExpiryReport {
                         .flexGrow(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .maxLines(1)
-                        .fontColor(row.entry.fgColor || $r('app.color.text_primary'))
+                        .fontColor(row.fgColor)
                         .decoration({
-                          type: (DateUtils.isExpired(row.entry.times.expires, row.entry.times.expiryTime) ?
-                            TextDecorationType.LineThrough : TextDecorationType.None)
+                          type: (row.isExpired ? TextDecorationType.LineThrough : TextDecorationType.None)
                         })
                       if (row.username.length > 0) {
                         Text(row.username)
@@ -328,13 +467,13 @@ struct ExpiryReport {
                     Image($r('app.media.ic_arrow_right'))
                       .width(28)
                       .height(28)
-                      .fillColor(row.entry.fgColor || $r('app.color.text_primary'))
+                      .fillColor(row.fgColor)
                   }
                   .padding({ left: 2 })
                   .width('100%')
                 }
                 .borderRadius(8)
-                .backgroundColor(row.entry.bgColor || $r('app.color.card_bg'))
+                .backgroundColor(row.bgColor)
                 .padding({
                   left: 6,
                   right: 6,
@@ -350,6 +489,7 @@ struct ExpiryReport {
           .width('100%')
           .layoutWeight(1)
           .backgroundColor($r('app.color.bg_primary'))
+          .cachedCount(5)
           .padding({
             left: 12,
             right: 12,
