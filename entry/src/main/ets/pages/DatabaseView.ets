@@ -111,6 +111,27 @@ class DbViewDataSource implements IDataSource {
       listener.onDataReloaded();
     });
   }
+
+  /**
+   * 定向移除指定索引的数据并通知 LazyForEach（在 animateTo 闭包内调用时，
+   * 触发对应行按 transition 播放消失转场，其余行补位滑动）
+   */
+  removeAt(index: number): void {
+    if (index < 0 || index >= this.dataArray.length) {
+      return;
+    }
+    this.dataArray.splice(index, 1);
+    this.listeners.forEach((listener: DataChangeListener) => {
+      listener.onDataDelete(index);
+    });
+  }
+
+  /**
+   * 查找指定 UUID 在数据源中的索引，未找到返回 -1
+   */
+  indexOfUuid(uuid: string): number {
+    return this.dataArray.findIndex(item => item.uuid.id === uuid);
+  }
 }
 
 @Component
@@ -215,6 +236,10 @@ export struct DatabaseView {
   private listSource: DbViewDataSource = new DbViewDataSource();
   // 列表数据版本号：作为键值后缀，数据刷新时可见行整体重建（行内容直读模型字段，键值不变不会重刷）
   private listVersion: number = 0;
+  // 根分组顶部前置的收藏项数量（addFavorite 装配时记录，索引器构建/定向删除后修正用）
+  private favoritePrependCount: number = 0;
+  // 删除动画参数：被删行淡出上移、其余行补位滑动（经 animateTo 触发 ListItem 的 TransitionEffect）
+  private readonly deleteAnimParam: AnimateParam = { duration: 250, curve: Curve.EaseOut };
   private breadcrumbScroller: Scroller = new Scroller();
   private clearHistoryUrlPage: Array<string> = ["Password"];
   private windowClass: window.Window | undefined = undefined; // 窗口实例
@@ -1601,17 +1626,28 @@ export struct DatabaseView {
 
     // 保存数据库
     this.saveDatabase();
-    
-    // 刷新列表数据
-    if (this.currentGroup) {
-      this.currentGroup = this.database?.getGroup(this.currentGroup.uuid);
-      this.items = [...this.currentGroup?.groups || [], ...this.currentGroup?.entries || []];
-      KdbxUtils.sortBy(this.items, this.sortBy);
-      this.addFavorite();
-    }
 
-    // 退出选择模式
-    this.exitSelectionMode();
+    // 批量删除转场：同一 animateTo 闭包内逐项定向移除，被删行淡出上移，底部操作栏淡出
+    const deletedUuids: string[] = Array.from(this.selectedItems.keys());
+    this.getUIContext().animateTo(this.deleteAnimParam, () => {
+      let allRemoved = true;
+      deletedUuids.forEach((uuid: string) => {
+        if (!this.removeDisplayedItem(uuid)) {
+          allRemoved = false;
+        }
+      });
+      if (!allRemoved) {
+        // 未全部命中展示列表（数据已过期），回退整体重建
+        if (this.currentGroup) {
+          this.currentGroup = this.database?.getGroup(this.currentGroup.uuid);
+          this.items = [...this.currentGroup?.groups || [], ...this.currentGroup?.entries || []];
+          KdbxUtils.sortBy(this.items, this.sortBy);
+          this.addFavorite();
+        }
+      }
+      // 退出选择模式
+      this.exitSelectionMode();
+    });
   }
 
   /**
@@ -1712,18 +1748,13 @@ export struct DatabaseView {
               KdbxUtils.cleanupOrphanedBinaries(this.database);
             }
 
-            // 从 items 数组中移除（通过 UUID 匹配）
-            const itemsIndex = this.items.findIndex(i => i.uuid.id === deleteUuid);
-            if (itemsIndex >= 0) {
-              this.items.splice(itemsIndex, 1);
-            }
-
-            // 从 filteredItems 数组中移除（通过 UUID 匹配）
-            const filteredIndex = this.filteredItems.findIndex(i => i.uuid.id === deleteUuid);
-            if (filteredIndex >= 0) {
-              this.filteredItems.splice(filteredIndex, 1);
-            }
-            this.refreshList();
+            // animateTo 闭包内定向移除：被删行按 ListItem 转场淡出上移，其余行补位滑动
+            this.getUIContext().animateTo(this.deleteAnimParam, () => {
+              if (!this.removeDisplayedItem(deleteUuid)) {
+                // 未命中当前展示列表（数据已过期），回退整表刷新
+                this.refreshList();
+              }
+            });
 
             this.saveDatabase();
             this.hideMoreMenu();
@@ -2147,6 +2178,8 @@ export struct DatabaseView {
       this.items = [...uniqueFavoriteItems, ...this.items];
       startIndex = uniqueFavoriteItems.length;
     }
+    // 记录前置收藏数量（索引器从非收藏区起建；定向删除命中前置区时递减）
+    this.favoritePrependCount = startIndex;
     this.buildIndexerData(startIndex);
     // 数据装配完成，推入 LazyForEach 数据源重建可见行
     this.refreshList();
@@ -2289,6 +2322,37 @@ export struct DatabaseView {
     const displayItems = this.isSearching ? this.filteredItems : this.items;
     this.listSource.replaceAll(displayItems);
     hilog.debug(DOMAIN, TAG, 'refreshList: %{public}d items, version %{public}d', displayItems.length, this.listVersion);
+  }
+
+  /**
+   * 定向移除当前展示列表中的指定条目/分组并通知 LazyForEach 播放消失转场。
+   * 须在 animateTo 闭包内调用；不移除数据源中不存在的项（返回 false 由调用方回退整表刷新）。
+   * 数据源与 items/filteredItems 同引用（refreshList 直接推入），removeAt 的 splice 同步生效，
+   * 非同引用的另一份快照数组另行同步清理。
+   */
+  private removeDisplayedItem(uuid: string): boolean {
+    const sourceIndex = this.listSource.indexOfUuid(uuid);
+    if (sourceIndex < 0) {
+      return false;
+    }
+    // 先记录 items/filteredItems 中的位置（removeAt 可能因同引用 splice 掉目标，之后索引失效）
+    const itemsIndex = this.items.findIndex(i => i.uuid.id === uuid);
+    const filteredIndex = this.filteredItems.findIndex(i => i.uuid.id === uuid);
+    // 定向移除并通知 LazyForEach（触发被删行转场与后续行补位动画）
+    this.listSource.removeAt(sourceIndex);
+    // 数据源与数组非同引用（如搜索态下 items 为独立快照）时补齐手动移除
+    if (itemsIndex >= 0 && itemsIndex < this.items.length && this.items[itemsIndex].uuid.id === uuid) {
+      this.items.splice(itemsIndex, 1);
+      if (itemsIndex < this.favoritePrependCount) {
+        this.favoritePrependCount--;
+      }
+    }
+    if (filteredIndex >= 0 && filteredIndex < this.filteredItems.length && this.filteredItems[filteredIndex].uuid.id === uuid) {
+      this.filteredItems.splice(filteredIndex, 1);
+    }
+    // 同步删除后的 items/filteredItems 快照与数据源一致，重建字母索引器
+    this.buildIndexerData(this.favoritePrependCount);
+    return true;
   }
 
   /**
@@ -2915,6 +2979,14 @@ export struct DatabaseView {
                         builder: () => this.GroupSwipeActionButtons(index, item)
                       }
                     })
+                    // 删除消失转场（定向删除时淡出上移，动画参数取自触发处的 animateTo）；
+                    // 出现侧为 IDENTITY：整表刷新插入行时不播动画
+                    .transition(
+                      TransitionEffect.asymmetric(
+                        TransitionEffect.IDENTITY,
+                        TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: -16 }))
+                      )
+                    )
                   } else {
                     ListItem() {
                       Stack({ alignContent: Alignment.TopEnd }) {
@@ -3027,6 +3099,14 @@ export struct DatabaseView {
                         builder: () => this.EntrySwipeActionButtons(index, item)
                       }
                     })
+                    // 删除消失转场（定向删除时淡出上移，动画参数取自触发处的 animateTo）；
+                    // 出现侧为 IDENTITY：整表刷新插入行时不播动画
+                    .transition(
+                      TransitionEffect.asymmetric(
+                        TransitionEffect.IDENTITY,
+                        TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: -16 }))
+                      )
+                    )
                   }
 
                 }, (item: KdbxGroup | KdbxEntry) => `${item.uuid.id}_${this.listVersion}`)
