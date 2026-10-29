@@ -23,6 +23,8 @@ export interface EntryHistoryView {
 export interface EntryHistoryTabController {
   /** 顶部管理/全选图标点击：未进入选择模式 → 进入；已进入 → 全选 ⇄ 取消全选 */
   onManageIconClick: () => void;
+  /** 退出选择模式（切换到其他 Tab 等场景由页面调用，恢复标题与图标非选择状态） */
+  exitSelectMode: () => void;
 }
 
 /**
@@ -61,9 +63,36 @@ export struct EntryHistoryTab {
     const controller: EntryHistoryTabController = {
       onManageIconClick: () => {
         this.onManageIconClick();
+      },
+      exitSelectMode: () => {
+        this.exitSelectMode();
       }
     };
     this.onControllerReady(controller);
+  }
+
+  /**
+   * 选择模式切换动画参数（进入/退出选择模式、批量删除条目时经 animateTo 触发 TransitionEffect）
+   */
+  private readonly selectModeAnimParam: AnimateParam = { duration: 250, curve: Curve.EaseOut };
+
+  /**
+   * 进入选择模式（带动画：底部操作栏淡入、勾选框淡入）
+   * @param lastModTime 可选的初始选中历史条目标识（长按进入时预选）
+   */
+  private enterSelectModeWithAnimation(lastModTime?: number): void {
+    this.getUIContext().animateTo(this.selectModeAnimParam, () => {
+      this.enterSelectMode(lastModTime);
+    });
+  }
+
+  /**
+   * 退出选择模式（带动画：底部操作栏淡出、标题恢复）
+   */
+  private exitSelectModeWithAnimation(): void {
+    this.getUIContext().animateTo(this.selectModeAnimParam, () => {
+      this.exitSelectMode();
+    });
   }
 
   /**
@@ -78,7 +107,7 @@ export struct EntryHistoryTab {
         this.selectAll();
       }
     } else {
-      this.enterSelectMode();
+      this.enterSelectModeWithAnimation();
     }
   }
 
@@ -204,9 +233,12 @@ export struct EntryHistoryTab {
     // 删除历史后清理孤儿附件
     KdbxUtils.cleanupOrphanedBinaries(database);
 
-    // 先退出选择模式（解除页面数据库更新监听的短路条件），再通知页面刷新
-    this.exitSelectMode();
-    this.onHistoryDeleted();
+    // 退出选择模式与页面刷新置于同一动画闭包：
+    // 被删条目按 ListItem 的 TransitionEffect 淡出上移，底部操作栏淡出，标题恢复
+    this.getUIContext().animateTo(this.selectModeAnimParam, () => {
+      this.exitSelectMode();
+      this.onHistoryDeleted();
+    });
 
     // 保存数据库（原地刷新，不 pop 页面）
     KdbxSaveService.saveDatabaseFromUi(ToastSaveDatabaseCallback.wrap());
@@ -283,7 +315,7 @@ export struct EntryHistoryTab {
       LongPressGesture()
         .onAction(() => {
           if (!this.isSelectMode) {
-            this.enterSelectMode(item.lastModTime);
+            this.enterSelectModeWithAnimation(item.lastModTime);
           }
         })
     )
@@ -297,6 +329,14 @@ export struct EntryHistoryTab {
             ListItem() {
               this.HistoryItem(item)
             }
+            // 消失转场（批量删除时淡出上移，动画参数取自触发处的 animateTo）；
+            // 出现侧为 IDENTITY：页面加载/刷新插入条目时不播动画
+            .transition(
+              TransitionEffect.asymmetric(
+                TransitionEffect.IDENTITY,
+                TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: -16 }))
+              )
+            )
           }, (item: EntryHistoryView) => 'history_' + item.lastModTime)
           // 底部留白：选择模式下加高，保证最后一项能滚动到悬浮操作栏上方
           if (this.isSelectMode) {
@@ -348,7 +388,7 @@ export struct EntryHistoryTab {
             this.confirmBatchDeleteHistory();
           },
           onCancel: () => {
-            this.exitSelectMode();
+            this.exitSelectModeWithAnimation();
           }
         })
       }

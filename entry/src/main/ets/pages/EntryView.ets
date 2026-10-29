@@ -790,6 +790,10 @@ export struct EntryView {
           .barHeight(48) // Tab 标签页高度，确保文字完整显示
           .onChange((index: number) => {
             this.currentTabIndex = index;
+            // 离开历史记录 Tab 时退出批量选择模式，恢复标题与图标的非选择状态
+            if (index !== 1) {
+              this.historyTabController?.exitSelectMode();
+            }
           })
         }
       }

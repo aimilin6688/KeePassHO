@@ -101,5 +101,8 @@ export struct SelectionModeBar {
     .position({ x: 0, y: '100%' })
     .translate({ y: -60 })
     .justifyContent(FlexAlign.Center)
+    // 出现/消失淡入淡出转场（不带 animation 参数：仅在调用方 animateTo 闭包内触发时播放，
+    // 未包裹 animateTo 的场景保持直接出现/消失）
+    .transition(TransitionEffect.OPACITY)
   }
 }
