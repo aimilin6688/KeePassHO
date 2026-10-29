@@ -268,6 +268,11 @@ export class KdbxGroup {
             const remoteItem = remoteObjectMapItems.get(item.uuid.id);
             if (!remoteItem) {
                 newItems.push(item); // item added locally
+            } else if (item.parentGroup !== this) {
+                // 本轮 merge 该对象已被更早合并的父组按"远端后移"认领（移动到祖先组时
+                // 祖先先合并，且认领已把 locationChanged 同步为远端值，令下方时间戳比较
+                // 失效），本地 move 总会移出旧容器，parentGroup 不为本组即已易主，不得保留
+                continue;
             } else if (remoteItem.locationChanged <= item.locationChanged) {
                 newItems.push(item); // item not changed or moved to this group locally later than remote
             }
