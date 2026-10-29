@@ -171,6 +171,9 @@ export struct DatabaseView {
   @State windowInfo: WindowInfo = WindowService.getInstance().info;
   @State maxX: number = 0; // 可移动x轴最大值（传入 DraggableFabCluster）
   @State maxY: number = 0; // 可移动y轴最大值（传入 DraggableFabCluster）
+  // 分组切换过渡动画：列表内容平移偏移与透明度（进入子分组：旧内容左滑出、新内容右滑入；返回父分组相反）
+  @State groupSwitchOffset: number = 0;
+  @State groupSwitchOpacity: number = 1;
   private screenWidth: number = 360; // 屏幕宽度（默认值）
   private screenHeight: number = 640; // 屏幕高度（默认值）
   private containerWidth: number = 75; // 容器宽度
@@ -785,6 +788,61 @@ export struct DatabaseView {
   }
 
   /**
+   * 判断 ancestor 是否为 child 的祖先分组（或同一分组）
+   * @param ancestor 疑似祖先的分组
+   * @param child 起点分组（沿父链向上查找）
+   */
+  private isAncestorGroup(ancestor: KdbxGroup, child: KdbxGroup | undefined): boolean {
+    let current: KdbxGroup | undefined = child;
+    while (current) {
+      if (current.uuid.id === ancestor.uuid.id) {
+        return true;
+      }
+      current = current.parentGroup;
+    }
+    return false;
+  }
+
+  /**
+   * 分组切换过渡动画
+   * 进入子分组（isPush）：旧内容向左滑出淡出，新内容自右侧滑入淡入
+   * 返回父分组（!isPush）：旧内容向右滑出淡出，新内容自左侧滑入淡入
+   * @param isPush 是否为进入子分组方向
+   * @param applySwitch 实际执行分组数据切换的回调
+   */
+  private animateGroupSwitch(isPush: boolean, applySwitch: () => void): void {
+    const translateDistance: number = 56;
+    const exitDuration: number = 120;
+    const enterDuration: number = 220;
+    const exitOffset: number = isPush ? -translateDistance : translateDistance;
+    const enterOffset: number = isPush ? translateDistance : -translateDistance;
+    // 阶段一：当前内容沿切换方向滑出并淡出
+    this.getUIContext().animateTo({
+      duration: exitDuration,
+      curve: Curve.EaseIn,
+      onFinish: () => {
+        // 滑出完成后切换分组数据，并瞬移到入场起点（下一帧生效）
+        applySwitch();
+        this.groupSwitchOffset = enterOffset;
+        this.groupSwitchOpacity = 0;
+        // 阶段二：等待一帧确保入场起点已渲染，新内容从相反方向滑入并淡入
+        setTimeout(() => {
+          this.getUIContext().animateTo({
+            duration: enterDuration,
+            curve: Curve.Friction
+          }, () => {
+            this.groupSwitchOffset = 0;
+            this.groupSwitchOpacity = 1;
+          });
+        }, 20);
+      }
+    }, () => {
+      this.groupSwitchOffset = exitOffset;
+      this.groupSwitchOpacity = 0;
+    });
+  }
+
+  /**
    * 导航到指定分组
    * @param group 目标分组
    * @param updateBreadcrumb 是否更新面包屑导航（收藏条目点击不更新）
@@ -794,33 +852,37 @@ export struct DatabaseView {
     this.saveCurrentScrollState();
     // 数据重建会重置 List 滚动，切换前先捕获目标分组记忆的滚动位置
     const savedIndex: number = this.groupFirstVisibleIndex.get(group.uuid.id) ?? 0;
-    this.currentGroup = group;
-    this.titleName = this.getGroupTitle(group);
-
     // 判断是否为根分组（没有父分组）
     const isRootGroup = !group.parentGroup;
-    this.showBack = !isRootGroup;
+    // 目标是当前分组的祖先 → 返回上级（反向动画）；否则 → 进入子分组（正向动画）
+    const isPush: boolean = !this.isAncestorGroup(group, this.currentGroup);
+    const applySwitch = (): void => {
+      this.currentGroup = group;
+      this.titleName = this.getGroupTitle(group);
+      this.showBack = !isRootGroup;
 
-    // 保存分组ID以支持状态恢复
-    this.currentGroupId = isRootGroup ? '' : group.uuid.id;
-    this.items = [...group.groups, ...group.entries];
-    KdbxUtils.sortBy(this.items, this.sortBy);
-    this.addFavorite();
-    // 清除选中状态
-    this.selectedItem = null;
-    this.selectedItemIndex = -1;
-    this.selectedEntryId = ''; // 清除选中的条目ID
-    // 退出选择模式
-    this.isSelectionMode = false;
-    this.selectedItems.clear();
+      // 保存分组ID以支持状态恢复
+      this.currentGroupId = isRootGroup ? '' : group.uuid.id;
+      this.items = [...group.groups, ...group.entries];
+      KdbxUtils.sortBy(this.items, this.sortBy);
+      this.addFavorite();
+      // 清除选中状态
+      this.selectedItem = null;
+      this.selectedItemIndex = -1;
+      this.selectedEntryId = ''; // 清除选中的条目ID
+      // 退出选择模式
+      this.isSelectionMode = false;
+      this.selectedItems.clear();
 
-    // 更新面包屑导航
-    if (updateBreadcrumb) {
-      this.updateBreadcrumb(group);
-    }
-    this.childDbHintBarController.updateHint();
-    // 恢复目标分组记忆的滚动位置
-    this.restoreListScroll(savedIndex);
+      // 更新面包屑导航
+      if (updateBreadcrumb) {
+        this.updateBreadcrumb(group);
+      }
+      this.childDbHintBarController.updateHint();
+      // 恢复目标分组记忆的滚动位置
+      this.restoreListScroll(savedIndex);
+    };
+    this.animateGroupSwitch(isPush, applySwitch);
   }
 
   /**
@@ -899,49 +961,52 @@ export struct DatabaseView {
   private navigateToParentGroup() {
     hilog.info(DOMAIN, TAG, `Navigate to parent group`);
     this.saveCurrentScrollState();
-    if (this.currentGroup && this.currentGroup.parentGroup) {
-      // 记录父分组
-      const parentGroup = this.currentGroup.parentGroup;
-      // 判断父分组是否是根分组
-      const isRootGroup = !parentGroup.parentGroup || parentGroup.uuid.id === this.database?.getDefaultGroup()?.uuid.id;
-      // 数据重建会重置 List 滚动，切换前先捕获父分组记忆的滚动位置
-      const savedIndex: number = this.groupFirstVisibleIndex.get(parentGroup.uuid.id) ?? 0;
+    const applySwitch = (): void => {
+      if (this.currentGroup && this.currentGroup.parentGroup) {
+        // 记录父分组
+        const parentGroup = this.currentGroup.parentGroup;
+        // 判断父分组是否是根分组
+        const isRootGroup = !parentGroup.parentGroup || parentGroup.uuid.id === this.database?.getDefaultGroup()?.uuid.id;
+        // 数据重建会重置 List 滚动，切换前先捕获父分组记忆的滚动位置
+        const savedIndex: number = this.groupFirstVisibleIndex.get(parentGroup.uuid.id) ?? 0;
 
-      this.currentGroup = parentGroup;
-      this.titleName = this.getGroupTitle(parentGroup);
-      this.showBack = !isRootGroup;
-      // 保存分组ID以支持状态恢复
-      this.currentGroupId = parentGroup.uuid.id;
-      this.items = [...parentGroup.groups, ...parentGroup.entries];
-      KdbxUtils.sortBy(this.items, this.sortBy);
-      this.addFavorite();
-
-      // 更新面包屑导航
-      this.updateBreadcrumb(parentGroup);
-      this.childDbHintBarController.updateHint();
-      // 恢复父分组记忆的滚动位置
-      this.restoreListScroll(savedIndex);
-    } else {
-      // 没有父分组，返回到根分组
-      const rootGroup = this.database?.getDefaultGroup();
-      if (rootGroup) {
-        // 数据重建会重置 List 滚动，切换前先捕获根分组记忆的滚动位置
-        const savedIndex: number = this.groupFirstVisibleIndex.get(rootGroup.uuid.id) ?? 0;
-        this.currentGroup = rootGroup;
-        this.titleName = this.getGroupTitle(rootGroup);
-        this.showBack = false;
-        this.currentGroupId = '';
-        this.items = [...rootGroup.groups, ...rootGroup.entries];
+        this.currentGroup = parentGroup;
+        this.titleName = this.getGroupTitle(parentGroup);
+        this.showBack = !isRootGroup;
+        // 保存分组ID以支持状态恢复
+        this.currentGroupId = parentGroup.uuid.id;
+        this.items = [...parentGroup.groups, ...parentGroup.entries];
         KdbxUtils.sortBy(this.items, this.sortBy);
         this.addFavorite();
 
         // 更新面包屑导航
-        this.updateBreadcrumb(rootGroup);
+        this.updateBreadcrumb(parentGroup);
         this.childDbHintBarController.updateHint();
-        // 恢复根分组记忆的滚动位置
+        // 恢复父分组记忆的滚动位置
         this.restoreListScroll(savedIndex);
+      } else {
+        // 没有父分组，返回到根分组
+        const rootGroup = this.database?.getDefaultGroup();
+        if (rootGroup) {
+          // 数据重建会重置 List 滚动，切换前先捕获根分组记忆的滚动位置
+          const savedIndex: number = this.groupFirstVisibleIndex.get(rootGroup.uuid.id) ?? 0;
+          this.currentGroup = rootGroup;
+          this.titleName = this.getGroupTitle(rootGroup);
+          this.showBack = false;
+          this.currentGroupId = '';
+          this.items = [...rootGroup.groups, ...rootGroup.entries];
+          KdbxUtils.sortBy(this.items, this.sortBy);
+          this.addFavorite();
+
+          // 更新面包屑导航
+          this.updateBreadcrumb(rootGroup);
+          this.childDbHintBarController.updateHint();
+          // 恢复根分组记忆的滚动位置
+          this.restoreListScroll(savedIndex);
+        }
       }
-    }
+    };
+    this.animateGroupSwitch(false, applySwitch);
   }
 
   /**
@@ -2989,6 +3054,9 @@ export struct DatabaseView {
               this.firstVisibleIndex = firstIndex;
             })
             .clipContent(ContentClipMode.SAFE_AREA)
+            // 分组切换过渡动画：列表整体平移+淡入淡出
+            .translate({ x: this.groupSwitchOffset })
+            .opacity(this.groupSwitchOpacity)
           }
           .backgroundColor($r("app.color.bg_primary"))
           .refreshOffset(90)
