@@ -68,6 +68,8 @@ export struct EntryViewFieldItem {
   @State entry: KdbxEntry | null = null;
   @State autoClearClipboardTime: number = SettingsService.KEY_SECURITY_CLEAR_PASTEBOARD_TIME_DEFAULT;
   @State isItemShowTotp: boolean = SettingsService.KEY_SECURITY_ITEM_SHOW_TOTP_DEFAULT;
+  // TOTP 二维码明文分享（关闭时隐藏二维码导出入口）
+  @State isTotpQrPlaintext: boolean = SettingsService.KEY_SECURITY_TOTP_QR_PLAINTEXT_DEFAULT;
   private promptAction: PromptAction = this.getUIContext().getPromptAction();
   private context = this.getUIContext().getHostContext() as common.UIAbilityContext;
   private imageViewerDialogController: CustomDialogController = new CustomDialogController({
@@ -120,6 +122,11 @@ export struct EntryViewFieldItem {
       if (this.field && this.field.isTotp) {
         this.field.showPlanText = this.isItemShowTotp;
       }
+    }
+    // TOTP 二维码明文分享：关闭时隐藏二维码导出入口
+    if (!key || key === SettingsService.KEY_SECURITY_TOTP_QR_PLAINTEXT) {
+      this.isTotpQrPlaintext = SettingsService.getSync(SettingsService.KEY_SECURITY_TOTP_QR_PLAINTEXT,
+        SettingsService.KEY_SECURITY_TOTP_QR_PLAINTEXT_DEFAULT);
     }
   }
 
@@ -278,8 +285,8 @@ export struct EntryViewFieldItem {
           })
       }
 
-      // 右侧TOTP二维码导出按钮
-      if (this.field.isTotp) {
+      // 右侧TOTP二维码导出按钮（安全设置关闭明文分享时隐藏）
+      if (this.field.isTotp && this.isTotpQrPlaintext) {
         Image($r('app.media.ic_qrcode'))
           .width(24)
           .height(24)

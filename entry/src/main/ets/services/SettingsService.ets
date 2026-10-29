@@ -92,9 +92,12 @@ export class SettingsService {
   public static readonly KEY_SECURITY_LIST_SHOW_TOTP_DEFAULT = true;
   public static readonly KEY_SECURITY_ITEM_SHOW_TOTP = "Security_item_show_totp";
   public static readonly KEY_SECURITY_ITEM_SHOW_TOTP_DEFAULT = true;
-  // 条目显示分组名称
+  // TOTP 二维码明文分享：关闭后条目详情隐藏二维码入口，弹窗不再渲染密钥明文（二维码/URI/复制）
+  public static readonly KEY_SECURITY_TOTP_QR_PLAINTEXT = "Security_totp_qr_plaintext";
+  public static readonly KEY_SECURITY_TOTP_QR_PLAINTEXT_DEFAULT = true;
+  // 条目显示分组名称（默认关闭）
   public static readonly KEY_SECURITY_ITEM_SHOW_GROUP = "Security_item_show_group";
-  public static readonly KEY_SECURITY_ITEM_SHOW_GROUP_DEFAULT = true;
+  public static readonly KEY_SECURITY_ITEM_SHOW_GROUP_DEFAULT = false;
   // TAN 使用后过期（P2-4 M3）：复制 TAN 密码后自动置过期，对齐 KeePass Program.Config.Security.TanExpiresOnUse
   public static readonly KEY_SECURITY_TAN_EXPIRES_ON_USE = "Security_tan_expires_on_use";
   public static readonly KEY_SECURITY_TAN_EXPIRES_ON_USE_DEFAULT = true;
@@ -444,6 +447,14 @@ export class SettingsService {
   public static isSearchHistoryEnable(): boolean {
     return SettingsService.getInstance()
       .getSync(SettingsService.KEY_SECURITY_SEARCH_HISTORY_ENABLE, SettingsService.KEY_SECURITY_SEARCH_HISTORY_ENABLE_DEFAULT);
+  }
+
+  /**
+   * TOTP 二维码明文分享是否启用（默认启用）
+   */
+  public static isTotpQrPlaintextEnable(): boolean {
+    return SettingsService.getInstance()
+      .getSync(SettingsService.KEY_SECURITY_TOTP_QR_PLAINTEXT, SettingsService.KEY_SECURITY_TOTP_QR_PLAINTEXT_DEFAULT);
   }
 
   /**

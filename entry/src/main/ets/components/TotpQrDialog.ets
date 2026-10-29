@@ -6,6 +6,7 @@ import { TotpAlgorithm, TotpConfig, TotpService, TotpType } from '../services/To
 import { TotpQrHelper } from '../common/utils/TotpQrHelper';
 import { ClipboardUtils } from '../common/utils/ClipboardUtils';
 import { ResourceManager, UIUtils, DialogWindowHelper } from '../common/utils';
+import { SettingsService } from '../services/SettingsService';
 
 const QR_SIZE: number = 260;
 const QR_QUIET_ZONE: number = 12;
@@ -48,6 +49,13 @@ export struct TotpQrDialog {
    * 构建二维码内容（解析失败/超长为错误态，不渲染残缺二维码）
    */
   private buildQrContent(): void {
+    // 安全设置关闭明文分享时不渲染任何密钥明文（二维码/URI/复制入口），仅提示（入口隐藏下的二次防护）
+    if (!SettingsService.isTotpQrPlaintextEnable()) {
+      this.qrContent = '';
+      this.parsedConfig = null;
+      this.errorMessage = ResourceManager.getString($r('app.string.totp_qr_disabled_hint'));
+      return;
+    }
     const content: string | null = TotpQrHelper.buildQrContent(this.otpAuthUrl, this.entryTitle);
     if (content === null) {
       this.qrContent = '';
@@ -189,12 +197,17 @@ export struct TotpQrDialog {
           .margin({ top: 8 })
       }
 
-      // 安全警告
-      Text($r('app.string.totp_qr_warning'))
-        .fontSize(12)
-        .fontColor($r('app.color.warn'))
-        .width('100%')
-        .margin({ top: 12, bottom: 16 })
+      // 安全警告（仅在展示二维码/明文时提示）
+      if (this.qrContent !== '') {
+        Text($r('app.string.totp_qr_warning'))
+          .fontSize(12)
+          .fontColor($r('app.color.warn'))
+          .width('100%')
+          .margin({ top: 12, bottom: 16 })
+      } else {
+        Blank()
+          .height(16)
+      }
 
       // 底部按钮
       Row() {

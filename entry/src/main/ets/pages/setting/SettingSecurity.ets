@@ -25,6 +25,8 @@ struct SettingSecurityContent {
   @State quickLockPasswordLength: number = SettingsService.KEY_SECURITY_QUICK_LOCK_PASSWORD_LENGTH_DEFAULT;
   @State isListShowTotp: boolean = SettingsService.KEY_SECURITY_LIST_SHOW_TOTP_DEFAULT;
   @State isItemShowTotp: boolean = SettingsService.KEY_SECURITY_ITEM_SHOW_TOTP_DEFAULT;
+  // TOTP 二维码明文分享（默认开启）
+  @State totpQrPlaintext: boolean = SettingsService.KEY_SECURITY_TOTP_QR_PLAINTEXT_DEFAULT;
   @State isItemShowGroup: boolean = SettingsService.KEY_SECURITY_ITEM_SHOW_GROUP_DEFAULT;
   @State isPrivacyWindow: boolean = SettingsService.KEY_SECURITY_PRIVACY_WINDOW_DEFAULT;
   // 解锁会话通知
@@ -127,6 +129,11 @@ struct SettingSecurityContent {
     // 条目是否显示TOTP
     this.settingsService.get(SettingsService.KEY_SECURITY_ITEM_SHOW_TOTP, this.isItemShowTotp).then(result => {
       this.isItemShowTotp = result;
+    });
+
+    // TOTP 二维码明文分享
+    this.settingsService.get(SettingsService.KEY_SECURITY_TOTP_QR_PLAINTEXT, this.totpQrPlaintext).then(result => {
+      this.totpQrPlaintext = result;
     });
 
     // 条目是否显示分组名称
@@ -422,6 +429,7 @@ struct SettingSecurityContent {
               }
               .alignItems(HorizontalAlign.Start)
               .flexGrow(1)
+              .layoutWeight(1)
 
               Toggle({ type: ToggleType.Switch, isOn: this.sessionNotifyEnabled })
                 .selectedColor('#007DFF')
@@ -578,6 +586,50 @@ struct SettingSecurityContent {
             })
           }
 
+          // TOTP 二维码明文分享
+          ListItem() {
+            Row() {
+              Column() {
+                Text($r("app.string.settings_security_totp_qr_plaintext"))
+                  .fontSize(16)
+                  .flexGrow(1)
+                Text($r("app.string.settings_security_totp_qr_plaintext_tips"))
+                  .fontSize(12)
+                  .fontColor($r("app.color.text_secondary"))
+                  .margin({ top: 4 })
+              }
+              .alignItems(HorizontalAlign.Start)
+              .flexGrow(1)
+              .layoutWeight(1)
+
+              Toggle({ type: ToggleType.Switch, isOn: this.totpQrPlaintext })
+                .selectedColor('#007DFF')
+                .switchPointColor('#FFFFFF')
+                .onChange((isOn: boolean) => {
+                  this.totpQrPlaintext = isOn;
+                  this.settingsService.put(SettingsService.KEY_SECURITY_TOTP_QR_PLAINTEXT, isOn);
+                })
+            }
+            .width('100%')
+            .padding({
+              left: 16,
+              right: 16,
+              top: 12,
+              bottom: 12
+            })
+          }
+
+        }
+        .margin({ top: 12, bottom: 12 })
+        .backgroundColor($r("app.color.card_bg"))
+        .borderRadius(12)
+        .divider({
+          strokeWidth: 1,
+          color: $r('app.color.divider'),
+        })
+
+        // 条目显示分组名称 / TAN 使用后过期 / 条目到期提醒
+        ListItemGroup() {
           // 条目显示分组名称
           ListItem() {
             Row() {
@@ -599,17 +651,40 @@ struct SettingSecurityContent {
               bottom: 12
             })
           }
-        }
-        .margin({ top: 12, bottom: 12 })
-        .backgroundColor($r("app.color.card_bg"))
-        .borderRadius(12)
-        .divider({
-          strokeWidth: 1,
-          color: $r('app.color.divider'),
-        })
 
-        // 条目到期提醒设置（M1）
-        ListItemGroup() {
+          // TAN 使用后过期设置（P2-4 M3）
+          ListItem() {
+            Row() {
+              Column() {
+                Text($r("app.string.settings_security_tan_expires_on_use"))
+                  .fontSize(16)
+                  .flexGrow(1)
+                Text($r("app.string.settings_security_tan_expires_on_use_tips"))
+                  .fontSize(12)
+                  .fontColor($r("app.color.text_secondary"))
+                  .margin({ top: 4 })
+              }
+              .alignItems(HorizontalAlign.Start)
+              .flexGrow(1)
+              .layoutWeight(1)
+
+              Toggle({ type: ToggleType.Switch, isOn: this.tanExpiresOnUse })
+                .selectedColor('#007DFF')
+                .switchPointColor('#FFFFFF')
+                .onChange((isOn: boolean) => {
+                  this.tanExpiresOnUse = isOn;
+                  this.settingsService.put(SettingsService.KEY_SECURITY_TAN_EXPIRES_ON_USE, isOn);
+                })
+            }
+            .width('100%')
+            .padding({
+              left: 16,
+              right: 16,
+              top: 12,
+              bottom: 12
+            })
+          }
+
           // 条目到期提醒开关
           ListItem() {
             Row() {
@@ -624,6 +699,7 @@ struct SettingSecurityContent {
               }
               .alignItems(HorizontalAlign.Start)
               .flexGrow(1)
+              .layoutWeight(1)
 
               Toggle({ type: ToggleType.Switch, isOn: this.expireRemindEnabled })
                 .selectedColor('#007DFF')
@@ -698,47 +774,6 @@ struct SettingSecurityContent {
                 bottom: 12
               })
             }
-          }
-        }
-        .margin({ top: 12, bottom: 12 })
-        .backgroundColor($r("app.color.card_bg"))
-        .borderRadius(12)
-        .divider({
-          strokeWidth: 1,
-          color: $r('app.color.divider'),
-        })
-
-        // TAN 使用后过期设置（P2-4 M3）
-        ListItemGroup() {
-          ListItem() {
-            Row() {
-              Column() {
-                Text($r("app.string.settings_security_tan_expires_on_use"))
-                  .fontSize(16)
-                  .flexGrow(1)
-                Text($r("app.string.settings_security_tan_expires_on_use_tips"))
-                  .fontSize(12)
-                  .fontColor($r("app.color.text_secondary"))
-                  .margin({ top: 4 })
-              }
-              .alignItems(HorizontalAlign.Start)
-              .flexGrow(1)
-
-              Toggle({ type: ToggleType.Switch, isOn: this.tanExpiresOnUse })
-                .selectedColor('#007DFF')
-                .switchPointColor('#FFFFFF')
-                .onChange((isOn: boolean) => {
-                  this.tanExpiresOnUse = isOn;
-                  this.settingsService.put(SettingsService.KEY_SECURITY_TAN_EXPIRES_ON_USE, isOn);
-                })
-            }
-            .width('100%')
-            .padding({
-              left: 16,
-              right: 16,
-              top: 12,
-              bottom: 12
-            })
           }
         }
         .margin({ top: 12, bottom: 12 })

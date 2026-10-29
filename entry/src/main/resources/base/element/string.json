@@ -172,10 +172,18 @@
       "name": "settings_security_tan_expires_on_use",
       "value": "Expire TAN after use"
     },
-    {
-      "name": "settings_security_tan_expires_on_use_tips",
-      "value": "Automatically expire a TAN entry after its password is copied"
-    },
+      {
+        "name": "settings_security_tan_expires_on_use_tips",
+        "value": "Automatically expire a TAN entry after its password is copied"
+      },
+      {
+        "name": "settings_security_totp_qr_plaintext",
+        "value": "TOTP QR code sharing"
+      },
+      {
+        "name": "settings_security_totp_qr_plaintext_tips",
+        "value": "When disabled, the TOTP QR code entry is hidden in entry details to prevent plaintext secret exposure"
+      },
     {
       "name": "tan_wizard_title",
       "value": "Add TANs"
@@ -1700,10 +1708,14 @@
       "name": "totp_qr_copy_uri",
       "value": "Copy URI"
     },
-    {
-      "name": "totp_qr_invalid_uri",
-      "value": "Invalid TOTP configuration, unable to generate QR code."
-    },
+      {
+        "name": "totp_qr_invalid_uri",
+        "value": "Invalid TOTP configuration, unable to generate QR code."
+      },
+      {
+        "name": "totp_qr_disabled_hint",
+        "value": "TOTP QR code sharing is disabled. Enable it in Settings > Security."
+      },
     {
       "name": "security_list_show_totp",
       "value": "List show TOTP"
