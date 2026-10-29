@@ -211,11 +211,24 @@ export default class EntryAbility extends UIAbility {
    *
    * 当 Navigation 的路由栈非空时，返回事件会先被 Navigation 消费（弹出 NavDestination），
    * 不会走到这里；只有路由栈为空（例如 DatabaseView 内部原位进入子分组）时，
-   * 才会回调到此，交由 NavigationManager 的上下文处理器决定是否消费返回事件，
-   * 从而避免「在子分组页面按系统返回直接退出应用」。
+   * 才会回调到此，交由 NavigationManager 的上下文处理器决定是否消费返回事件。
+   *
+   * 所有返回路径均未消费时（如 DatabaseView 根分组、Index 首页），不退出应用，
+   * 而是将应用切入后台（最小化）：再次从桌面点击图标时仍恢复之前的页面，
+   * 避免直接销毁应用导致的冷启动与重新输入密码授权。
    */
   onBackPressed(): boolean {
-    return NavigationManager.getInstance().handleSystemBack();
+    if (NavigationManager.getInstance().handleSystemBack()) {
+      return true;
+    }
+    this.context.moveAbilityToBackground()
+      .then(() => {
+        hilog.info(DOMAIN, TAG, 'Moved app to background on system back');
+      })
+      .catch((error: BusinessError) => {
+        hilog.error(DOMAIN, TAG, 'moveAbilityToBackground failed: %{public}s', JSON.stringify(error));
+      });
+    return true;
   }
 
   onBackground(): void {
