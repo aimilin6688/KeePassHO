@@ -177,6 +177,10 @@ export struct DatabaseView {
   private containerHeight: number = 135; // 容器高度
   // 其他参数
   private database: Kdbx | null = null;
+  // P2：loadDatabase 去重——同一数据库实例 200ms 内重复触发（根页面切换 + 当前库变更
+  // 事件可能相继到达）只执行一次，避免重复 initData 全列表重建
+  private lastLoadedDatabase: Kdbx | null = null;
+  private lastLoadedAt: number = 0;
   private filePath: string = '';
   private settingsService: SettingsService = SettingsService.getInstance();
   // 到期提醒条控制器（M1）：解锁完成后触发 ExpiryHintBar 评估
@@ -600,7 +604,16 @@ export struct DatabaseView {
   private loadDatabase(): Promise<void> {
     // 获取从Password页面传递的参数
     const params = FileService.getDbFileParam();
-    this.database = params.database ?? null;
+    const nextDatabase = params.database ?? null;
+    // P2：同库实例 200ms 时间窗内去重（rootPageChangeListener 与当前库变更事件可能相继触发）
+    const now = Date.now();
+    if (nextDatabase !== null && nextDatabase === this.lastLoadedDatabase && now - this.lastLoadedAt < 200) {
+      hilog.debug(DOMAIN, TAG, 'loadDatabase deduplicated (same database within 200ms)');
+      return Promise.resolve();
+    }
+    this.lastLoadedDatabase = nextDatabase;
+    this.lastLoadedAt = now;
+    this.database = nextDatabase;
     this.filePath = params.filePath ?? '';
 
     // 当前库是否为子库：注册表 isChild 标记（母库不显示标识）

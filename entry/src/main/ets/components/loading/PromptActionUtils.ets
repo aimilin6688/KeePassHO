@@ -125,7 +125,7 @@ export class PromptActionUtils {
       try {
         await uiPromptAction.closeCustomDialog(info.componentContent);
       } catch (error) {
-        hilog.info(DOMAIN, TAG, `closeCustomDialog skipped, dialogId: ${dialogId}, error = ${JSON.stringify(error)}`);
+        hilog.debug(DOMAIN, TAG, `closeCustomDialog skipped, dialogId: ${dialogId}, error = ${JSON.stringify(error)}`);
       }
     } catch (error) {
       hilog.info(DOMAIN, TAG, `closeCustomDialog dialogId: ${dialogId}, error = ${JSON.stringify(error)}`);

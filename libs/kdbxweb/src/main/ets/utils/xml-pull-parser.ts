@@ -381,6 +381,11 @@ export class KdbxXmlPullParser {
     private statProcessMs: number = 0;
     private statChunks: number = 0;
     private statEvents: number = 0;
+    // Phase 0：History 区事件占比统计（P1a 懒解析决策依据；<25% 则砍掉）
+    private historyDepth: number = 0;
+    private statHistoryEvents: number = 0;
+    /** P1b：tagName intern 缓存——同名字符串复用实例，后续 === 走指针比较 */
+    private readonly tagIntern: Map<string, string> = new Map<string, string>();
 
     constructor(reader: ChunkReader, handler: XmlHandler, progress?: XmlParseProgress) {
         this.reader = reader;
@@ -391,13 +396,36 @@ export class KdbxXmlPullParser {
     parse(): Promise<void> {
         const started = Date.now();
         return this.fillAndProcess().then(() => {
+            const historyPct = this.statEvents > 0
+                ? Math.round(this.statHistoryEvents * 100 / this.statEvents)
+                : 0;
             console.info(
                 'xml pull parse: total=' + (Date.now() - started) + 'ms' +
                 ', read=' + this.statReadMs + 'ms' +
                 ', tokenize+build=' + this.statProcessMs + 'ms' +
-                ', chunks=' + this.statChunks + ', events=' + this.statEvents
+                ', chunks=' + this.statChunks + ', events=' + this.statEvents +
+                ', historyEvents=' + this.statHistoryEvents + ' (' + historyPct + '%)'
             );
         });
+    }
+
+    /** P1b：tagName intern——首次见到的名字入缓存，之后命中复用（=== 指针比较） */
+    private internTag(name: string): string {
+        const hit = this.tagIntern.get(name);
+        if (hit !== undefined) {
+            return hit;
+        }
+        this.tagIntern.set(name, name);
+        return name;
+    }
+
+    /** 统一文本事件出口：计数 + History 区间归属 */
+    private emitText(text: string): void {
+        this.statEvents++;
+        if (this.historyDepth > 0) {
+            this.statHistoryEvents++;
+        }
+        this.handler.onText(text);
     }
 
     private fillAndProcess(): Promise<void> {
@@ -458,8 +486,7 @@ export class KdbxXmlPullParser {
         if (this.pos < this.pending.length) {
             const text = decodeEntities(this.pending.substring(this.pos));
             if (text.length > 0) {
-                this.handler.onText(text);
-                this.statEvents++;
+                this.emitText(text);
             }
         }
         this.pending = '';
@@ -488,8 +515,7 @@ export class KdbxXmlPullParser {
             if (this.eof) {
                 const text = decodeEntities(p.substring(this.pos));
                 if (text.length > 0) {
-                    this.handler.onText(text);
-                    this.statEvents++;
+                    this.emitText(text);
                 }
                 this.pos = p.length;
                 return true;
@@ -500,8 +526,7 @@ export class KdbxXmlPullParser {
         if (lt > this.pos) {
             const text = decodeEntities(p.substring(this.pos, lt));
             if (text.length > 0) {
-                this.handler.onText(text);
-                this.statEvents++;
+                this.emitText(text);
             }
         }
         this.pos = lt;
@@ -527,11 +552,10 @@ export class KdbxXmlPullParser {
                 if (end < 0) {
                     return false;
                 }
-                const content = p.substring(pos + 9, end);
-                if (content.length > 0) {
-                    this.handler.onText(content);
-                    this.statEvents++;
-                }
+            const content = p.substring(pos + 9, end);
+            if (content.length > 0) {
+                this.emitText(content);
+            }
                 this.pos = end + 3;
                 return true;
             }
@@ -573,8 +597,15 @@ export class KdbxXmlPullParser {
     private parseTag(tagStr: string): void {
         let s = tagStr.substring(1, tagStr.length - 1);
         if (s.charCodeAt(0) === 47 /* '/' */) {
-            this.handler.onEndElement(trimIfNeeded(s.substring(1)));
+            const endName = this.internTag(trimIfNeeded(s.substring(1)));
             this.statEvents++;
+            if (this.historyDepth > 0) {
+                this.statHistoryEvents++;
+            }
+            if (endName === XmlNames.Elem.History) {
+                this.historyDepth--;
+            }
+            this.handler.onEndElement(endName);
             return;
         }
         let selfClose = false;
@@ -591,12 +622,27 @@ export class KdbxXmlPullParser {
             name = trimIfNeeded(s.substring(0, sp));
             attrPart = trimIfNeeded(s.substring(sp + 1));
         }
+        name = this.internTag(name);
         const attrs = this.parseAttrs(attrPart);
-        this.handler.onStartElement(name, attrs);
+        if (name === XmlNames.Elem.History) {
+            this.historyDepth++;
+        }
         this.statEvents++;
+        if (this.historyDepth > 0) {
+            this.statHistoryEvents++;
+        }
+        this.handler.onStartElement(name, attrs);
         if (selfClose) {
-            this.handler.onEndElement(name);
             this.statEvents++;
+            if (this.historyDepth > 0) {
+                this.statHistoryEvents++;
+            }
+            this.handler.onEndElement(name);
+            // 自闭合 <History/>（空历史）无独立闭标签：此处必须回退深度，
+            // 否则 historyDepth 永久泄漏（首个空历史条目之后全文档被误计为 history）
+            if (name === XmlNames.Elem.History) {
+                this.historyDepth--;
+            }
         }
     }
 

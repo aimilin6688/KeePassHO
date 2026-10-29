@@ -4,7 +4,7 @@ import * as XmlNames from '../defs/xml-names';
 import { escapeAttr, escapeText, strToBoolean } from './xml-utils';
 import { bytesToBase64 } from './byte-utils';
 
-const XML_PROLOG = '<?xml version="1.0" encoding="utf-8" standalone="yes"?>';
+export const XML_PROLOG = '<?xml version="1.0" encoding="utf-8" standalone="yes"?>';
 
 export interface VirtualXmlAttribute {
     name: string;

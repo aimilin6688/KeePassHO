@@ -106,9 +106,16 @@ export class SessionNotificationService {
   }
 
   /**
-   * 查询并申请通知授权（系统弹窗仅首次出现；用户拒绝后静默降级）
+   * 查询并申请通知授权（系统弹窗仅首次出现；用户拒绝后静默降级）。
+   * P4：授权成功结果缓存——会话开启/续期高频路径免重复 IPC 查询；
+   * 未授权结果不缓存，用户后续手动开启通知可即时生效。
    */
+  private permissionGrantedCached: boolean = false;
+
   private async ensurePermission(): Promise<boolean> {
+    if (this.permissionGrantedCached) {
+      return true;
+    }
     const context = AppStorage.get<common.UIAbilityContext>('context');
     if (!context) {
       return false;
@@ -118,6 +125,9 @@ export class SessionNotificationService {
       if (!enabled) {
         await notificationManager.requestEnableNotification(context);
         enabled = await notificationManager.isNotificationEnabled();
+      }
+      if (enabled) {
+        this.permissionGrantedCached = true;
       }
       return enabled;
     } catch (error) {

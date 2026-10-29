@@ -35,6 +35,9 @@ export struct TotpView {
   @State indexerValues: string[] = []; // 索引字母数组
   @State indexerMap: Map<string, number> = new Map(); // 字母到列表索引的映射
   private totpEntries: Array<KdbxEntry> = []; // 过滤后的条目列表
+  // P3：dirty/loaded 标记——同一数据库且模型未变更时切回 TotpView 不再全树重扫
+  private loadedDatabase: Kdbx | undefined = undefined; // 已加载 TOTP 条目的数据库实例
+  private totpDirty: boolean = true; // 模型变更标记（更新/重载事件置位）
   private listScroller: Scroller = new Scroller(); // List 滚动控制器
   private navManager: NavigationManager = NavigationManager.getInstance();
 
@@ -60,6 +63,7 @@ export struct TotpView {
    */
   private onDatabaseUpdate: Callback<emitter.EventData> = (): void => {
     hilog.info(DOMAIN, TAG, 'Receive database update event, reloading TOTP entries');
+    this.totpDirty = true;
     this.loadTotpEntries();
   };
 
@@ -68,6 +72,7 @@ export struct TotpView {
    */
   private onDatabaseReload: Callback<emitter.EventData> = (): void => {
     hilog.info(DOMAIN, TAG, 'Receive database reload event, reloading TOTP entries');
+    this.totpDirty = true;
     this.loadTotpEntries();
   };
 
@@ -95,10 +100,17 @@ export struct TotpView {
   }
 
   private loadTotpEntries(): void {
+    const kdbx = FileService.getDatabase();
+    // P3：同库且模型未变更 → 免重扫（切回页面时命中）
+    if (kdbx === this.loadedDatabase && !this.totpDirty) {
+      hilog.debug(DOMAIN, TAG, 'TOTP entries already loaded and not dirty, skip reload');
+      return;
+    }
+    this.totpDirty = false;
+    this.loadedDatabase = kdbx;
     this.reloadVersion++;
     this.totpEntries = [];
     this.resultEntries = [];
-    const kdbx = FileService.getDatabase();
     hilog.info(DOMAIN, TAG, 'loadTotpEntries: database is %{public}s', kdbx ? 'available' : 'null');
     if (!kdbx) {
       hilog.warn(DOMAIN, TAG, 'Database not loaded, cannot load TOTP entries');

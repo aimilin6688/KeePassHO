@@ -269,8 +269,7 @@ export class AutoOpenCoordinator {
     // ②凭据型条目 Ioc 字段重建 → ③精确失败文案）
     const rebuild: ConfigRebuildResult = await AutoOpenConfigRebuilder.build(item, target);
     if (rebuild.config === undefined) {
-      hilog.warn(DOMAIN, TAG, 'child storage config rebuild failed: %{public}s, reason: %{public}s',
-        childIocKey, rebuild.failReason);
+      hilog.info(DOMAIN, TAG, 'child storage config rebuild failed: %{public}s, reason: %{public}s', childIocKey, rebuild.failReason);
       EventBus.emit(AutoOpenCoordinator.EVENT_DATABASE_OPEN_FAILED,
         new AutoOpenFailure(childIocKey, item.title, rebuild.failReason));
       return 'failedNotified';

@@ -24,6 +24,7 @@ import {
     serializeVirtualSaveReadyChunked,
     serializeVirtualSnapshotChunked
 } from '../utils/virtual-xml';
+import { SaveFragmentCache, assembleSaveReadyXmlChunked } from '../utils/fragment-xml';
 import { MemoryChunkReader, KdbxStreamingXmlLoader, SequentialByteReader, SequentialReaderChunkReader, XmlParseProgress } from '../utils/xml-pull-parser';
 
 const SNAPSHOT_MAGIC_0 = 0x4b; // 'K'
@@ -45,6 +46,12 @@ const FLAG_STORE_REF = 2;
 /** v3 容器 flags bit0：xml 区为原始 inner XML（Protected 值为内层流密文，需 innerInfo 解密）；
  * 0 = 明文快照 XML（KPSN v1/v2 buildXml 语义，供合并产物复用） */
 const FLAG_V3_RAW_XML = 1;
+
+/**
+ * P0：save-ready 片段缓存，按 Kdbx 实例身份隔离（WeakMap 随实例 GC 生灭，
+ * 不污染模型字段）。多库天然隔离；轮次内串行化由既有保存队列保证。
+ */
+const fragmentCaches = new WeakMap<Kdbx, SaveFragmentCache>();
 
 /** splitSaveReadyContainer 产物：成品落盘所需最小集合（无模型） */
 export interface SaveReadySplit {
@@ -230,6 +237,7 @@ export class KdbxSnapshot {
      * （KdbxFormat.savePrebuiltToFile）。
      * 头部定稿与 saveToFile 同序：upgradeMinorVersionIfNeeded → generateSalts →
      * kdfSalt 覆盖（XC 两阶段挑战盐 / B 预取 seed 注入），此后容器头即成品外层头。
+     * XML 区经 P0 片段缓存增量装配（字节与全量路径一致；缓存内存超限回退全量）。
      * 门控：仅 v4 + ChaCha20/AES（canSavePrebuilt）。
      * @param onProgress 保存进度百分比回调（0-100，主线程 HUD 刷新）
      * @param opts kdfSalt：覆盖 KDF seed 'S'（32 字节）
@@ -267,35 +275,83 @@ export class KdbxSnapshot {
                 }
                 kdfParameters.set('S', ValueType.Bytes, kdfSalt);
             }
-            const buildStart = Date.now();
-            const xml = await kdbx.buildVirtualXmlChunked(
-                ctx,
-                yieldFn,
-                (done: number, total: number) => {
-                    if (onProgress) {
-                        const percent = total > 0 ? Math.round((done / total) * 70) : 70;
-                        onProgress(Math.min(70, percent));
-                    }
-                }
-            );
-            const buildElapsed = Math.max(Date.now() - buildStart, 1);
             const streamKey = kdbx.header.protectedStreamKey;
             const crsAlgorithm = kdbx.header.crsAlgorithm;
             if (!streamKey || crsAlgorithm === undefined) {
                 throw new KdbxError(ErrorCodes.InvalidState, 'bad header parameters');
             }
             const gen = await ProtectSaltGenerator.create(streamKey, crsAlgorithm);
-            const serializeStart = Date.now();
-            const serializeYield = (): Promise<void> => {
-                if (onProgress) {
-                    const elapsed = Date.now() - serializeStart;
-                    const percent = 70 + Math.round((elapsed / Math.max(buildElapsed, 100)) * 27);
-                    onProgress(Math.min(97, percent));
+
+            // P0：save-ready 片段缓存增量装配（按 Kdbx 实例隔离，随实例生灭）；
+            // 缓存内存超限（disabled）时回退全量路径
+            let cache = fragmentCaches.get(kdbx);
+            if (!cache) {
+                cache = new SaveFragmentCache();
+                fragmentCaches.set(kdbx, cache);
+            }
+            cache.beginRound(
+                `${ctx.exportXml}/${kdbx.versionMajor}/${kdbx.versionMinor}`
+            );
+            let xmlText: string;
+            try {
+                if (cache.disabled) {
+                    // 全量回退路径（Phase 0 计时：build/serialize 拆分）
+                    const buildStart = Date.now();
+                    const xml = await kdbx.buildVirtualXmlChunked(
+                        ctx,
+                        yieldFn,
+                        (done: number, total: number) => {
+                            if (onProgress) {
+                                const percent = total > 0 ? Math.round((done / total) * 70) : 70;
+                                onProgress(Math.min(70, percent));
+                            }
+                        }
+                    );
+                    const buildMs = Date.now() - buildStart;
+                    const serializeStart = Date.now();
+                    const serializeYield = (): Promise<void> => {
+                        return yieldFn();
+                    };
+                    xmlText = await serializeVirtualSaveReadyChunked(xml, gen, serializeYield);
+                    console.info(
+                        'saveReady full path: build=' + buildMs +
+                        'ms, serialize=' + (Date.now() - serializeStart) + 'ms'
+                    );
+                } else {
+                    const assembled = await assembleSaveReadyXmlChunked(
+                        kdbx,
+                        ctx,
+                        gen,
+                        cache,
+                        yieldFn,
+                        (done: number, total: number) => {
+                            if (onProgress) {
+                                const percent = total > 0 ? Math.round((done / total) * 97) : 97;
+                                onProgress(Math.min(97, percent));
+                            }
+                        }
+                    );
+                    xmlText = assembled.xmlText;
+                    const stats = assembled.stats;
+                    console.info(
+                        'saveReady fragment cache: groupHit=' + stats.groupHits +
+                        ', groupMiss=' + stats.groupMisses +
+                        ', entryHit=' + stats.entryHits +
+                        ', entryMiss=' + stats.entryMisses +
+                        ', digest=' + stats.digestMs + 'ms' +
+                        ', build=' + stats.buildMs + 'ms' +
+                        ', assemble=' + stats.assembleMs + 'ms'
+                    );
                 }
-                return yieldFn();
-            };
-            const xmlText = await serializeVirtualSaveReadyChunked(xml, gen, serializeYield);
+            } finally {
+                cache.endRound();
+            }
+            const encodeStart = Date.now();
             const xmlData = arrayToBuffer(stringToBytes(xmlText));
+            console.info(
+                'saveReady encode: ' + (Date.now() - encodeStart) +
+                'ms, xmlChars=' + xmlText.length
+            );
             const prefix = KdbxSnapshot.buildV3ContainerPrefix(
                 kdbx, true, xmlData.byteLength
             );
