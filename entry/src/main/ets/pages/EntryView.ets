@@ -75,6 +75,10 @@ export struct EntryView {
     // 取消监听数据库更新/重载事件
     EventBus.off(EventBus.DATABASE_UPDATE, this.onDatabaseUpdate);
     EventBus.off(EventBus.DATABASE_RELOAD, this.onDatabaseUpdate);
+    // 释放字段列表的图片附件缩略图
+    for (const field of this.fields) {
+      field.releaseThumbnail();
+    }
   }
 
   onPageShow(): void {
@@ -152,6 +156,10 @@ export struct EntryView {
       return;
     }
 
+    // 释放旧字段列表的图片附件缩略图（onPageShow / 数据库更新会重建字段列表）
+    for (const field of this.fields) {
+      field.releaseThumbnail();
+    }
     this.fields = [];
 
     // 使用兼容层获取 TOTP URL 及已处理的字段名
@@ -263,11 +271,15 @@ export struct EntryView {
   // 添加单个附件属性
   private addBinary(key: string, binary: KdbxBinary | KdbxBinaryWithHash) {
     if (binary instanceof ProtectedValue) {
-      this.fields.push(new FieldView(key, "", false, false, ByteUtils.stringToBuffer(binary.getText())));
+      const fieldView = new FieldView(key, "", false, false, ByteUtils.stringToBuffer(binary.getText()));
+      this.fields.push(fieldView);
+      fieldView.requestThumbnail();
     }
     // 二进制文件
     else if (binary instanceof ArrayBuffer) {
-      this.fields.push(new FieldView(key, "", false, false, binary));
+      const fieldView = new FieldView(key, "", false, false, binary);
+      this.fields.push(fieldView);
+      fieldView.requestThumbnail();
     }
     // 磁盘引用（S4 附件磁盘化）：先用元信息占位，内容异步回读
     else if (binary instanceof KdbxBinaryDiskRef) {
@@ -293,6 +305,8 @@ export struct EntryView {
     database.binaries.readDiskRef(ref).then((bytes: ArrayBuffer) => {
       fieldView.binaryFile = bytes;
       fieldView.fileSizeStr = StringUtils.formatFileSize(bytes.byteLength);
+      // 内容就绪后触发缩略图解码（构造期 buffer 为空未发起）
+      fieldView.requestThumbnail();
     }).catch((error: BusinessError) => {
       hilog.error(DOMAIN, TAG, 'read disk-ref attachment failed: %{public}s', `${error?.message ?? error}`);
       CommonUtils.showToast({ message: $r("app.string.invalid_binary_file"), duration: 2000 });

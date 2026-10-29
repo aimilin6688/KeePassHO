@@ -12,6 +12,7 @@ export * from './FileUtils';
 export * from './HashUtils';
 export * from './IconUtils';
 export * from './ImagePickerUtils';
+export * from './ImageThumbUtils';
 export * from './KdbxUtils';
 export * from './ResourceManager';
 export * from './ResourceUtils';

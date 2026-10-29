@@ -1,6 +1,7 @@
 import { PromptAction } from '@kit.ArkUI';
-import { KdbxUtils, FileUtils, ResourceManager, CommonUtils, FilenameUtils, StringUtils } from '../common/utils';
+import { KdbxUtils, FileUtils, ResourceManager, CommonUtils, FilenameUtils, StringUtils, ImageThumbUtils } from '../common/utils';
 import { KdbxEntry, KdbxFieldReference } from 'kdbxweb';
+import { image } from '@kit.ImageKit';
 
 import { Icons } from '../services/TypeDefined';
 import { SettingsService } from '../services/SettingsService';
@@ -29,6 +30,10 @@ export class FieldView {
   otpValue: string = '';
   fileSizeStr: string = '';
   isImageFile: boolean = false;
+  /** 图片附件缩略图（解码成功后赋值，@Observed 赋值即刷新行内展示） */
+  thumbPixelMap?: image.PixelMap | undefined;
+  /** 缩略图解码已发起（防同一附件重复解码；磁盘引用内容未就绪时不置位） */
+  thumbRequested: boolean = false;
   /** 值下方补充提示文本（如到期剩余天数），空串不渲染 */
   warningText: string = '';
   /** 提示文本颜色（已过期红 error / 临期橙 warn / 普通次级 text_secondary） */
@@ -57,6 +62,40 @@ export class FieldView {
       // 同步读取"条目显示TOTP字段"设置，关闭时不再显示令牌明文
       this.showPlanText = SettingsService.getSync(SettingsService.KEY_SECURITY_ITEM_SHOW_TOTP,
         SettingsService.KEY_SECURITY_ITEM_SHOW_TOTP_DEFAULT);
+    }
+  }
+
+  /**
+   * 请求解码图片附件缩略图：
+   * 内容未就绪（磁盘引用未回读）时不置位 thumbRequested，待内容回读后再次调用；
+   * 解码失败静默回退（保持原行样式，整行点击仍可进全屏预览）
+   */
+  requestThumbnail(): void {
+    if (!this.isImageFile || this.thumbRequested) {
+      return;
+    }
+    const buffer = this.binaryFile;
+    if (!buffer || buffer.byteLength <= 0) {
+      return;
+    }
+    this.thumbRequested = true;
+    ImageThumbUtils.decodeThumbnail(buffer).then((pixelMap: image.PixelMap | undefined) => {
+      if (pixelMap) {
+        this.thumbPixelMap = pixelMap;
+      }
+    });
+  }
+
+  /**
+   * 释放缩略图位图（字段列表重建/页面销毁时调用，防 PixelMap 原生内存泄漏）
+   */
+  releaseThumbnail(): void {
+    if (this.thumbPixelMap) {
+      const pixelMap = this.thumbPixelMap;
+      this.thumbPixelMap = undefined;
+      pixelMap.release().catch(() => {
+        // 释放失败无需处理，交由系统回收
+      });
     }
   }
 }
@@ -267,6 +306,16 @@ export struct EntryViewFieldItem {
             .width('100%')
             .textAlign(TextAlign.Start)
             .margin({ top: 2 })
+        }
+
+        // 图片附件缩略图：直接展示图片内容，点击整行进全屏预览（Cover 裁切防多图撑爆页面）
+        if (this.field.isImageFile && this.field.thumbPixelMap) {
+          Image(this.field.thumbPixelMap)
+            .objectFit(ImageFit.Cover)
+            .width('100%')
+            .height(160)
+            .borderRadius(8)
+            .margin({ top: 8 })
         }
       }
       .layoutWeight(1)
