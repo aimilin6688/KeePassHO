@@ -190,8 +190,12 @@ struct UnLockDatabase {
    * 密码输入框获取焦点
    */
   private passwordInputFocus() {
+    // 仅密钥文件模式下快速密码输入框未挂载，跳过焦点请求
+    if (this.isKeyfileOnlyMode) {
+      return;
+    }
     try {
-      this.focusController.requestFocus("quickPasswordInput");
+      this.focusController.requestFocus('input_quick_password');
     } catch (error) {
       hilog.info(DOMAIN, TAG, 'FocusController quickPasswordInput error: ' + error.message);
     }

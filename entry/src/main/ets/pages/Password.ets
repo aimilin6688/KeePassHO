@@ -1243,8 +1243,14 @@ export struct Password {
    * 密码输入框获取焦点
    */
   private passwordInputFocus() {
+    // 仅密钥文件模式下密码输入框未挂载，跳过焦点请求
+    if (AuthType.isKeyfileOnly(this.authTypeInfo)) {
+      return;
+    }
     try {
-      this.focusController.requestFocus("passwordInput");
+      setTimeout(() => {
+        this.focusController.requestFocus('input_password');
+      });
     } catch (error) {
       hilog.error(DOMAIN, TAG, 'PasswordInput con not get focus: %{public}s', error?.message);
     }
