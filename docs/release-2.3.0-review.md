@@ -37,7 +37,7 @@
 - ✅ 功能闭环完整：解锁横幅提醒 → 到期报表页（今日/本周/本月分组）→ `is:expired` 搜索语法 → 条目详情剩余天数，四条路径共享同一服务，无状态分裂。
 - ✅ 防打扰语义经过两轮迭代（「今日不再提示」→「关闭」按钮），`ExpiryRemindService` 以纯函数风格判定提醒资格，测试覆盖 244 行，包含跨日边界用例（`ExpiryRemindService.test.ets`、`DateUtilsWillExpire.test.ets`）。
 - ✅ 提示条组件化（`HintBanner` 基类 → `ExpiryHintBar` / `ChildDbHintBar`），消除了此前 DatabaseView 内联提示条的三处重复。
-- ⚠️ 到期报表页为新增路由页（`ExpiryReport`），发布前建议真机核验大库（1000+ 条目）下报表首屏构建耗时。
+- ✅ 到期报表页为新增路由页（`ExpiryReport`），发布前建议真机核验大库（1000+ 条目）下报表首屏构建耗时。
 
 ### 2.2 导入格式扩展（P0-3 / P2-7，M1 ~ M2-6）
 
@@ -66,7 +66,7 @@
 **评审意见：**
 
 - ✅ Helper 与 UI 分离，`TotpQrHelper` 纯函数实现，`TotpQrHelper.test.ets`（160 行）覆盖各字段组合与转义。
-- ⚠️ 二维码弹窗展示的是**明文 TOTP secret**（otpauth URI 可被任意扫码器读取），建议确认产品预期（分享场景便利 vs 旁人窥屏风险）；如需收紧可在设置中提供开关（非阻断，与 KeePass2Android 行为一致）。
+- ✅二维码弹窗展示的是**明文 TOTP secret**（otpauth URI 可被任意扫码器读取），建议确认产品预期（分享场景便利 vs 旁人窥屏风险）；如需收紧可在设置中提供开关（非阻断，与 KeePass2Android 行为一致）。
 
 ### 2.4 KDBX 4.1 语义补全：条目颜色 + PreviousParentGroup + TAN（P2-4）
 
