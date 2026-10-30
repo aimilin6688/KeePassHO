@@ -79,6 +79,8 @@ import KdbxSnapshotTest from './kdbx/KdbxSnapshot.test';
 
 // S4 附件磁盘化单元测试（加密磁盘缓存 / 阈值转换 / 快照 v2 / v3 兼容）
 import AttachmentDiskRefTest from './kdbx/AttachmentDiskRef.test';
+// 附件保存/加载全链路专项（多条目交叉编辑 / 孤儿清理索引位移 / DiskRef / 流式加载 / merge）
+import AttachmentRoundTripTest from './kdbx/AttachmentRoundTrip.test';
 import AttachmentCacheServiceTest from './services/AttachmentCacheService.test';
 
 // S7-b 管道临时文件清扫单元测试
@@ -435,6 +437,9 @@ export default function testsuite() {
 
   // S4 附件磁盘化测试（AttachmentStore 缓存 / 阈值转换 / save/快照/导出保真）
   AttachmentDiskRefTest();
+
+  // 附件保存/加载全链路专项测试（跨条目附件丢失/串值防护回归）
+  AttachmentRoundTripTest();
 
   // S4 附件缓存服务测试（Asset Kit 密钥 / Worker 注入 / 优雅降级）
   AttachmentCacheServiceTest();
