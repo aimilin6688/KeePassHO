@@ -35,11 +35,13 @@ import { Constants } from '../../../../main/ets/common/constants/Constants';
  *         → Kdbx.saveContainerToFile（splitSaveReadyContainer → savePrebuiltToFile）
  *
  * 复现用户反馈场景：条目已有附件 → 编辑某条目保存成功 → 再次打开数据库 →
- * 未编辑条目附件错乱（字节错乱/引用错乱）。四个用例分别覆盖：
+ * 未编辑条目附件错乱（字节错乱/引用错乱）。六个用例分别覆盖：
  * - 字段-only 编辑（含同实例连续两次保存 = 暖片段缓存）→ 未编辑条目逐字节不变
  * - 附件增删编辑（EntryEdit 舞步 + 跨条目共享哈希 + 仅历史引用附件）
  * - ProtectedValue 附件（内层流不 XOR 自洽路径）全链保真
  * - ≥4MB 大附件流式磁盘化（DiskRef + AttachmentStore）跨 M0 链往返
+ * - 混合池多交错排序（protected/plain 双向相邻、多个 protected 项）
+ * - AES-CBC v4 算法变体（CBC 链式流解密 + savePrebuiltToFile AES 分支）
  */
 
 const DB_PASSWORD = 'App-Flow-Repro-Pass-123';
@@ -126,6 +128,54 @@ async function addAttachment(db: Kdbx, entry: KdbxEntry, fileName: string, data:
   const binary = await db.binaries.add(data);
   entry.binaries.set(fileName, binary);
   return binary.hash;
+}
+
+/**
+ * 注册 ProtectedValue 附件进池并挂到条目。注意：fromBinary 接管输入缓冲所有权
+ * （原地 XOR 加盐销毁内容），调用方必须另行生成独立的期望值副本。
+ */
+async function addProtectedAttachment(db: Kdbx, entry: KdbxEntry, fileName: string,
+  data: ArrayBuffer): Promise<string> {
+  const binary = await db.binaries.add(ProtectedValue.fromBinary(data));
+  entry.binaries.set(fileName, binary);
+  return binary.hash;
+}
+
+/** 断言池内指定哈希的值类型（protected → ProtectedValue；plain → ArrayBuffer） */
+function expectPoolType(db: Kdbx, hash: string, protectedExpected: boolean): void {
+  const value = db.binaries.getValueByHash(hash);
+  expect(value !== undefined).assertTrue();
+  if (value === undefined) {
+    throw new Error('pool value missing: ' + hash);
+  }
+  if (protectedExpected) {
+    expect(value instanceof ProtectedValue).assertTrue();
+  } else {
+    expect(value instanceof ArrayBuffer).assertTrue();
+  }
+}
+
+/** 混合池用例的附件描述（条目/文件名 + 期望内容 + 池身份 + 类型标记） */
+interface MixedAttachmentSpec {
+  entryTitle: string;
+  fileName: string;
+  expected: ArrayBuffer;
+  hash: string;
+  isProtected: boolean;
+}
+
+/** 逐项校验混合池：条目附件逐字节一致 + 池值类型正确 */
+async function verifyMixedAttachments(db: Kdbx, specs: MixedAttachmentSpec[],
+  store?: AttachmentStore): Promise<void> {
+  for (const spec of specs) {
+    const entry = findEntryByTitle(db, spec.entryTitle);
+    expect(entry !== null).assertTrue();
+    if (entry === null) {
+      throw new Error('entry missing: ' + spec.entryTitle);
+    }
+    await expectAttachmentAsync(entry, spec.fileName, spec.expected, store);
+    expectPoolType(db, spec.hash, spec.isProtected);
+  }
 }
 
 /** 收集条目 binaries 引用的附件哈希（镜像 KdbxUtils.collectUsedBinaryHashes） */
@@ -677,6 +727,135 @@ export default function AppFlowAttachmentReproTest() {
       await expectAttachmentAsync(bLoaded, 'b.bin', bData, store);
       expect(bLoaded.fields.get('Notes')).assertEqual('b-note-v3');
       expect(bLoaded.history.length).assertEqual(2);
+    });
+
+    /**
+     * 用例五：3 条目混合池多交错排序。computeHashes 顺序保真需覆盖两个邻接
+     * 方向：[protected → plain]（原倒置方向）与 [plain → protected]；
+     * 池序 [p, plain, plain, p, p, plain, p]，多个 protected 项并存。
+     * 编辑任一条目保存重载后，全部附件逐字节不变、池类型不变。
+     */
+    it('interleavedMixedPoolAppChain', 0, async () => {
+      const store = makeStore(baseDir, 'interleaved');
+      const dbPath = `${baseDir}/interleaved.kdbx`;
+      const db = Kdbx.create(credentials, 'InterleavedDb');
+      db.header.dataCipherUuid = new KdbxUuid(Consts.CipherId.ChaCha20);
+
+      const e1 = makeEntry(db, 'E1');
+      const e2 = makeEntry(db, 'E2');
+      const e3 = makeEntry(db, 'E3');
+      const specs: MixedAttachmentSpec[] = [];
+      // protected 项的输入缓冲被 fromBinary 原地销毁，期望值独立生成
+      const hashA1 = await addProtectedAttachment(db, e1, 'a1.bin', makePatternData(12 * 1024, 40));
+      specs.push({ entryTitle: 'E1', fileName: 'a1.bin',
+        expected: makePatternData(12 * 1024, 40), hash: hashA1, isProtected: true });
+      const hashA2 = await addAttachment(db, e1, 'a2.bin', makePatternData(20 * 1024, 41));
+      specs.push({ entryTitle: 'E1', fileName: 'a2.bin',
+        expected: makePatternData(20 * 1024, 41), hash: hashA2, isProtected: false });
+      const hashB1 = await addAttachment(db, e2, 'b1.bin', makePatternData(28 * 1024, 42));
+      specs.push({ entryTitle: 'E2', fileName: 'b1.bin',
+        expected: makePatternData(28 * 1024, 42), hash: hashB1, isProtected: false });
+      const hashB2 = await addProtectedAttachment(db, e2, 'b2.bin', makePatternData(36 * 1024, 43));
+      specs.push({ entryTitle: 'E2', fileName: 'b2.bin',
+        expected: makePatternData(36 * 1024, 43), hash: hashB2, isProtected: true });
+      const hashC1 = await addProtectedAttachment(db, e3, 'c1.bin', makePatternData(44 * 1024, 44));
+      specs.push({ entryTitle: 'E3', fileName: 'c1.bin',
+        expected: makePatternData(44 * 1024, 44), hash: hashC1, isProtected: true });
+      const hashC2 = await addAttachment(db, e3, 'c2.bin', makePatternData(52 * 1024, 45));
+      specs.push({ entryTitle: 'E3', fileName: 'c2.bin',
+        expected: makePatternData(52 * 1024, 45), hash: hashC2, isProtected: false });
+      const hashC3 = await addProtectedAttachment(db, e3, 'c3.bin', makePatternData(60 * 1024, 46));
+      specs.push({ entryTitle: 'E3', fileName: 'c3.bin',
+        expected: makePatternData(60 * 1024, 46), hash: hashC3, isProtected: true });
+      expect(db.binaries.getAllWithHashes().length).assertEqual(7);
+
+      await appSaveChain(db, credentials, dbPath, x1Path, x2Path, store);
+
+      let loaded = await appLoadChain(dbPath, credentials, t1Path, t2Path, store);
+      await verifyMixedAttachments(loaded, specs, store);
+      expect(loaded.binaries.getAllWithHashes().length).assertEqual(7);
+
+      // 编辑 E3（字段-only，E3 持 2 个 protected 附件）→ 保存 → 重载
+      let e3Loaded = findEntryByTitle(loaded, 'E3');
+      expect(e3Loaded !== null).assertTrue();
+      if (e3Loaded === null) {
+        return;
+      }
+      const e3Originals = snapshotBinaries(e3Loaded);
+      editEntryLikeEntryEdit(loaded, e3Loaded, e3Originals, 'e3-note-v2');
+      const deleted = cleanupOrphanedBinaries(loaded);
+      expect(deleted).assertEqual(0);
+      await appSaveChain(loaded, credentials, dbPath, x1Path, x2Path, store);
+
+      loaded = await appLoadChain(dbPath, credentials, t1Path, t2Path, store);
+      await verifyMixedAttachments(loaded, specs, store);
+      e3Loaded = findEntryByTitle(loaded, 'E3');
+      expect(e3Loaded !== null).assertTrue();
+      if (e3Loaded !== null) {
+        expect(e3Loaded.fields.get('Notes')).assertEqual('e3-note-v2');
+        expect(e3Loaded.history.length).assertEqual(1);
+      }
+      expect(loaded.binaries.getAllWithHashes().length).assertEqual(7);
+    });
+
+    /**
+     * 用例六：AES-CBC v4 算法变体。M0 直传加载的 CBC 链式流解密
+     * （aesPadded + PKCS#7 剥离）与 savePrebuiltToFile 的 AES 分支均为
+     * 独立于 ChaCha20 的代码路径，用混合池（protected + plain）验证
+     * 其顺序/字节保真与 ChaCha20 一致，防止不同算法各自引入差异。
+     */
+    it('aesCipherMixedPoolAppChain', 0, async () => {
+      const store = makeStore(baseDir, 'aes-mixed');
+      const dbPath = `${baseDir}/aes-mixed.kdbx`;
+      const db = Kdbx.create(credentials, 'AesMixedDb');
+      db.header.dataCipherUuid = new KdbxUuid(Consts.CipherId.Aes);
+
+      // fromBinary 接管输入缓冲所有权（原地 XOR 加盐销毁内容），期望值需独立副本
+      const pData = makePatternData(32 * 1024, 50);
+      const pExpected = makePatternData(32 * 1024, 50);
+      const qData = makePatternData(16 * 1024, 51);
+
+      const entryP = makeEntry(db, 'P');
+      const pBinary = await db.binaries.add(ProtectedValue.fromBinary(pData));
+      entryP.binaries.set('p.bin', pBinary);
+      const entryQ = makeEntry(db, 'Q');
+      await addAttachment(db, entryQ, 'q.bin', qData);
+      expect(db.binaries.getAllWithHashes().length).assertEqual(2);
+
+      await appSaveChain(db, credentials, dbPath, x1Path, x2Path, store);
+
+      let loaded = await appLoadChain(dbPath, credentials, t1Path, t2Path, store);
+      let pLoaded = findEntryByTitle(loaded, 'P');
+      let qLoaded = findEntryByTitle(loaded, 'Q');
+      expect(pLoaded !== null).assertTrue();
+      expect(qLoaded !== null).assertTrue();
+      if (pLoaded === null || qLoaded === null) {
+        return;
+      }
+      await expectAttachmentAsync(pLoaded, 'p.bin', pExpected, store);
+      await expectAttachmentAsync(qLoaded, 'q.bin', qData, store);
+      expectPoolType(loaded, pBinary.hash, true);
+
+      // 编辑 Q（字段-only）→ 保存 → 重载
+      const qOriginals = snapshotBinaries(qLoaded);
+      editEntryLikeEntryEdit(loaded, qLoaded, qOriginals, 'q-note-v2');
+      const deleted = cleanupOrphanedBinaries(loaded);
+      expect(deleted).assertEqual(0);
+      await appSaveChain(loaded, credentials, dbPath, x1Path, x2Path, store);
+
+      loaded = await appLoadChain(dbPath, credentials, t1Path, t2Path, store);
+      pLoaded = findEntryByTitle(loaded, 'P');
+      qLoaded = findEntryByTitle(loaded, 'Q');
+      expect(pLoaded !== null).assertTrue();
+      expect(qLoaded !== null).assertTrue();
+      if (pLoaded === null || qLoaded === null) {
+        return;
+      }
+      await expectAttachmentAsync(pLoaded, 'p.bin', pExpected, store);
+      await expectAttachmentAsync(qLoaded, 'q.bin', qData, store);
+      expect(qLoaded.fields.get('Notes')).assertEqual('q-note-v2');
+      expectPoolType(loaded, pBinary.hash, true);
+      expect(loaded.binaries.getAllWithHashes().length).assertEqual(2);
     });
   });
 }
