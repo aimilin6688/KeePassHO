@@ -513,9 +513,9 @@ export default function UserTemplateStrategyTest() {
       });
 
       it('shouldSetCreatedAtAndUpdatedAt', 0, () => {
+        const before: number = Date.now();
         const entry: KdbxEntry = db.createEntry(rootGroup);
         entry.fields.set('Title', 'T');
-        const before: number = Date.now();
         const template: IUserTemplate | null = strategy.entryToTemplate(entry);
         expect(template?.createdAt.getTime()).assertLargerOrEqual(before);
         expect(template?.updatedAt.getTime()).assertLargerOrEqual(before);

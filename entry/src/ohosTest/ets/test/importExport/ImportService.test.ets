@@ -1,4 +1,5 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@ohos/hypium';
+import { afterAll, afterEach, beforeAll, beforeEachIt, describe, expect, it } from '@ohos/hypium';
+import { Kdbx } from 'kdbxweb';
 import { common } from '@kit.AbilityKit';
 import { abilityDelegatorRegistry } from '@kit.TestKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
@@ -27,6 +28,7 @@ export default function ImportServiceTest() {
     let service: ImportService;
     let testDir: string;
     let appContext: common.Context;
+    let db: Kdbx;
 
     beforeAll(async () => {
       appContext = abilityDelegatorRegistry.getAbilityDelegator().getAppContext().getApplicationContext();
@@ -42,11 +44,13 @@ export default function ImportServiceTest() {
       registry.registerImportHandler(new CsvFamilyDispatcherImportHandler());
       registry.registerImportHandler(new XmlImportHandler());
       service = new ImportService(registry);
+
+      db = await TestUtils.createTestDatabase('ImportService Test');
     });
 
-    beforeEach(async () => {
-      // CSV 调度器依赖 FileService.getDatabase().meta 构造条目
-      const db = await TestUtils.createTestDatabase('ImportService Test');
+    // beforeEachIt：Hypium 中父级 beforeEach 不会传播到嵌套 describe 的用例，需用 beforeEachIt
+    // CSV 调度器依赖 FileService.getDatabase().meta 构造条目
+    beforeEachIt(() => {
       FileService.resetDbFileParam(db, Date.now());
     });
 
