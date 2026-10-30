@@ -2978,6 +2978,15 @@ export struct DatabaseView {
                           this.navigateToGroup(item as KdbxGroup, !isFavorite || (item as KdbxGroup).parentGroup?.uuid.id !== this.currentGroup?.uuid.id);
                         }
                       })
+                      // 长按弹出功能按钮组（收藏/置顶/编辑/选择/恢复/删除），选择模式下禁用
+                      .gesture(
+                        LongPressGesture()
+                          .onAction((event: GestureEvent) => {
+                            if (!this.isSelectionMode) {
+                              this.showMoreActions(item, index, event);
+                            }
+                          })
+                      )
                       .bindContextMenu(this.GroupContextMenu(item), ResponseType.RightClick)
                     }
                     .swipeAction({
@@ -3098,6 +3107,15 @@ export struct DatabaseView {
                           this.navPathStack.pushPathByName(PageConstants.PAGE_ENTRY_VIEW, entryParam);
                         }
                       })
+                      // 长按弹出功能按钮组（收藏/置顶/编辑/选择/恢复/删除），选择模式下禁用
+                      .gesture(
+                        LongPressGesture()
+                          .onAction((event: GestureEvent) => {
+                            if (!this.isSelectionMode) {
+                              this.showMoreActions(item, index, event);
+                            }
+                          })
+                      )
                       .bindContextMenu(this.EntryContextMenu(item), ResponseType.RightClick)
                     }
                     .swipeAction({
