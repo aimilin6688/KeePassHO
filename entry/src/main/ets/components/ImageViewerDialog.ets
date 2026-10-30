@@ -3,7 +3,7 @@ import { util } from '@kit.ArkTS';
 import { matrix4 } from '@kit.ArkUI';
 import { deviceInfo, BusinessError } from '@kit.BasicServicesKit';
 import { image } from '@kit.ImageKit';
-import { CommonUtils, UIUtils, DialogWindowHelper } from '../common/utils';
+import { CommonUtils, UIUtils, DialogWindowHelper, ImageThumbUtils } from '../common/utils';
 
 const DOMAIN = 0x0000;
 const TAG = 'ImageViewerDialog';
@@ -200,8 +200,14 @@ export struct ImageViewerDialog {
           height: Math.round(sourceHeight * scale)
         };
       }
-      this.imagePixelMap = await imageSource.createPixelMap(decodingOptions);
-      const pixelMapInfo = await this.imagePixelMap.getImageInfo();
+      const pixelMap = await imageSource.createPixelMap(decodingOptions);
+      // EXIF Orientation 转正（相机竖拍 JPG 常见，未转正会显示为旋转 90°）
+      const rotateAngle = await ImageThumbUtils.resolveExifRotateAngle(imageSource);
+      if (rotateAngle > 0) {
+        await pixelMap.rotate(rotateAngle);
+      }
+      const pixelMapInfo = await pixelMap.getImageInfo();
+      this.imagePixelMap = pixelMap;
       if (pixelMapInfo.size.width > 0 && pixelMapInfo.size.height > 0) {
         this.imageAspectRatio = pixelMapInfo.size.width / pixelMapInfo.size.height;
         this.updateContentSize();
@@ -511,6 +517,8 @@ export struct ImageViewerDialog {
         } else if (this.imagePixelMap || this.imageDataUri) {
           Image(this.imagePixelMap ?? this.imageDataUri)
             .objectFit(ImageFit.Contain)
+            // Data URI 小图链路按 EXIF 自动转正（含镜像）；PixelMap 已在解码时转正，该属性对其无效果
+            .orientation(ImageRotateOrientation.AUTO)
             .width('100%')
             .height('100%')
             .transform(this.buildMatrix())
