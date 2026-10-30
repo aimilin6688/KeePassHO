@@ -45,13 +45,19 @@ export class KdbxBinaries {
 
     computeHashes(): Promise<void> {
         // this method is called after the file is loaded
-        const promises = [...this._mapById].map(([id, binary]) =>
-            KdbxBinaries.getBinaryHash(binary).then((hash) => {
-                this._idToHash.set(id, hash);
-                this._mapByHash.set(hash, binary);
-            })
-        );
-        return Promise.all(promises).then(() => {
+        // 先并发算完所有哈希，再按 _mapById 顺序同步插入：
+        // ProtectedValue 的 getHash 比纯缓冲多一跳微任务，若在各哈希的 then
+        // 回调里直接插入，混合池（protected + plain）的 _mapByHash 顺序会相对
+        // 文件二进制序倒置，而 M0 v3 直传容器以池下标当 XML Ref id
+        // （importPool），导入后跨条目附件会被交换。
+        const entries = [...this._mapById];
+        const hashPromises = entries.map((entry) => KdbxBinaries.getBinaryHash(entry[1]));
+        return Promise.all(hashPromises).then((hashes) => {
+            for (let i = 0; i < entries.length; i++) {
+                const id = entries[i][0];
+                this._idToHash.set(id, hashes[i]);
+                this._mapByHash.set(hashes[i], entries[i][1]);
+            }
             // it won't be used anymore
             this._mapById.clear();
         });

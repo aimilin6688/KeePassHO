@@ -81,6 +81,9 @@ import KdbxSnapshotTest from './kdbx/KdbxSnapshot.test';
 import AttachmentDiskRefTest from './kdbx/AttachmentDiskRef.test';
 // 附件保存/加载全链路专项（多条目交叉编辑 / 孤儿清理索引位移 / DiskRef / 流式加载 / merge）
 import AttachmentRoundTripTest from './kdbx/AttachmentRoundTrip.test';
+// 真实 App 加载/保存链路附件复现专项（Worker M0 v3 直传 + saveReady 直存：字段-only 编辑 /
+// 附件增删舞步 / ProtectedValue 附件 / ≥4MB DiskRef 流式磁盘化）
+import AppFlowAttachmentReproTest from './kdbx/AppFlowAttachmentRepro.test';
 import AttachmentCacheServiceTest from './services/AttachmentCacheService.test';
 
 // S7-b 管道临时文件清扫单元测试
@@ -440,6 +443,9 @@ export default function testsuite() {
 
   // 附件保存/加载全链路专项测试（跨条目附件丢失/串值防护回归）
   AttachmentRoundTripTest();
+
+  // 真实 App 链路附件复现测试（M0 v3 直传容器 + saveReady 直存全链）
+  AppFlowAttachmentReproTest();
 
   // S4 附件缓存服务测试（Asset Kit 密钥 / Worker 注入 / 优雅降级）
   AttachmentCacheServiceTest();
