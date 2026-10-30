@@ -26,14 +26,14 @@ export struct SelectionModeBar {
   build() {
     Column() {
       Row() {
-        // 恢复按钮（回收站内）
+        // 恢复按钮（回收站内）：绿色与移动（蓝）/删除（红）区分
         if (this.showRestore) {
           Button($r('app.string.restore_button_text'))
             .layoutWeight(1)
             .height(40)
             .margin({ right: 8 })
             .borderRadius(20)
-            .backgroundColor($r("app.color.button_bg_blue"))
+            .backgroundColor($r("app.color.success"))
             .fontColor($r("app.color.button_text_blue"))
             .enabled(this.hasSelection)
             .opacity(this.hasSelection ? 1 : 0.5)
