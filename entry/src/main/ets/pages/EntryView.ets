@@ -13,6 +13,7 @@ import { OtpExtractionResult } from '../services/otp';
 import { EventBus } from '../services/EventBus';
 import { SessionManager } from '../services/SessionManager';
 import { SettingsService } from '../services/SettingsService';
+import { AttachmentPreviewService } from '../services/AttachmentPreviewService';
 import { BusinessError, emitter } from '@kit.BasicServicesKit';
 
 const DOMAIN = 0xFF00;
@@ -79,6 +80,8 @@ export struct EntryView {
     for (const field of this.fields) {
       field.releaseThumbnail();
     }
+    // 预览窗口未展示时清理附件预览临时文件（展示中的文件由下次预览时清理）
+    AttachmentPreviewService.cleanupIfIdle(this.getUIContext().getHostContext() as common.UIAbilityContext);
   }
 
   onPageShow(): void {

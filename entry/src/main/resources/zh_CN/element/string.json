@@ -4035,6 +4035,14 @@
     {
       "name": "import_json_unsupported_confirm",
       "value": "知道了"
+    },
+    {
+      "name": "preview_type_not_supported",
+      "value": "该文件类型暂不支持预览"
+    },
+    {
+      "name": "preview_failed",
+      "value": "预览失败"
     }
   ]
 }

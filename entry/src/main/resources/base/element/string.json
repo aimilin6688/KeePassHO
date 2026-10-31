@@ -4035,6 +4035,14 @@
     {
       "name": "import_json_unsupported_confirm",
       "value": "Got it"
+    },
+    {
+      "name": "preview_type_not_supported",
+      "value": "Preview is not supported for this file type"
+    },
+    {
+      "name": "preview_failed",
+      "value": "Preview failed"
     }
   ]
 }

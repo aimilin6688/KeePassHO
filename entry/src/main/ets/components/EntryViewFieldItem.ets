@@ -13,6 +13,8 @@ import { UIUtils } from '@kit.ArkUI';
 import { ImageViewerDialog } from './ImageViewerDialog';
 import { TotpQrDialog } from './TotpQrDialog';
 import { TanService } from '../services/TanService';
+import { AttachmentPreviewService, ERR_UNSUPPORTED_TYPE } from '../services/AttachmentPreviewService';
+import { BusinessError } from '@kit.BasicServicesKit';
 
 /**
  * 构建字段项
@@ -257,6 +259,24 @@ export struct EntryViewFieldItem {
     });
   }
 
+  /**
+   * 附件预览：图片走应用内全屏预览（ImageViewerDialog），其余类型经 Preview Kit 拉起系统预览窗口
+   */
+  private previewAttachment(): void {
+    const buffer = this.field.binaryFile;
+    if (!buffer || buffer.byteLength <= 0) {
+      CommonUtils.showToast({ message: $r('app.string.invalid_binary_file'), duration: 2000 });
+      return;
+    }
+    AttachmentPreviewService.preview(this.context, this.field.key, buffer).catch((error: BusinessError) => {
+      if (error?.message === ERR_UNSUPPORTED_TYPE) {
+        CommonUtils.showToast({ message: $r('app.string.preview_type_not_supported'), duration: 2000 });
+      } else {
+        CommonUtils.showToast({ message: $r('app.string.preview_failed'), duration: 2000 });
+      }
+    });
+  }
+
   build() {
     Row() {
       // 左侧图标：图片附件缩略图解码成功后原位替换回形针图标（未就绪/解码失败时回退图标）
@@ -375,10 +395,14 @@ export struct EntryViewFieldItem {
     .borderRadius(8)
     .padding(12)
     .margin({ bottom: 8 })
-    // 图片附件整行可点击预览
+    // 附件点击预览：图片走应用内全屏预览，其余类型拉起系统文件预览
     .onClick(() => {
       if (this.field.isImageFile) {
         this.imageViewerDialogController.open();
+        return;
+      }
+      if (this.field.isDownload) {
+        this.previewAttachment();
       }
     })
   }
