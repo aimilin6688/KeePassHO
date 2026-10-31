@@ -196,56 +196,53 @@ export struct DatabaseImportSection {
   }
 
   build() {
-    Column() {
-      Row() {
-        Text($r("app.string.Settings_database_import"))
-          .fontSize(16)
-          .flexGrow(1)
-        Image($r('app.media.ic_help_outline'))
-          .width(18)
-          .height(18)
-          .fillColor($r('app.color.text_secondary'))
-          .margin({ right: 8 })
-          .onClick(() => {
-            this.showImportFormatHelp = true;
-          })
-        Column() {
-          Select(this.importFormats.map((f: FormatInfo): SelectOption => ({
-            value: this.viewModel.displayImportFormatLabel(f.formatId)
-          })))
-            .value($r("app.string.please_select"))
-            .font({ size: 16 })
-            .selectedOptionFont({ size: 16 })
-            .optionFont({ size: 16 })
-            .backgroundColor($r("app.color.card_bg"))
-            .onSelect(async (index: number) => {
-              this.startImport(this.importFormats[index].formatId);
+    Row() {
+      Column() {
+        Row() {
+          Text($r("app.string.Settings_database_import"))
+            .fontSize(16)
+          Image($r('app.media.ic_help_outline'))
+            .width(18)
+            .height(18)
+            .fillColor($r('app.color.text_secondary'))
+            .margin({ left: 8 })
+            .onClick(() => {
+              this.showImportFormatHelp = true;
             })
-            .padding({ right: 0 })
         }
-        .width('60%')
-        .alignItems(HorizontalAlign.End)
-      }
-      .width('100%')
-      .padding({
-        left: 16,
-        right: 16,
-        top: 9,
-        bottom: 9
-      })
 
-      // 副标题：支持格式摘要（数量从 catalog 动态统计）
-      Text(ResourceManager.getString(
-        $r('app.string.import_entry_format_hint'),
-        this.csvSourceCount,
-        this.jsonSourceCount
-      ))
-        .fontSize(12)
-        .fontColor($r('app.color.text_secondary'))
-        .width('100%')
-        .padding({ left: 16, right: 16, bottom: 12 })
+        // 副标题：支持格式摘要（数量从 catalog 动态统计）
+        Text(ResourceManager.getString(
+          $r('app.string.import_entry_format_hint'),
+          this.csvSourceCount,
+          this.jsonSourceCount
+        ))
+          .fontSize(12)
+          .fontColor($r('app.color.text_secondary'))
+          .margin({ top: 4 })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .flexGrow(1)
+      .layoutWeight(1)
+
+      Column() {
+        Select(this.importFormats.map((f: FormatInfo): SelectOption => ({
+          value: this.viewModel.displayImportFormatLabel(f.formatId)
+        })))
+          .value($r("app.string.please_select"))
+          .font({ size: 16 })
+          .selectedOptionFont({ size: 16 })
+          .optionFont({ size: 16 })
+          .backgroundColor($r("app.color.card_bg"))
+          .onSelect(async (index: number) => {
+            this.startImport(this.importFormats[index].formatId);
+          })
+          .padding({ right: 0 })
+      }
+      .alignItems(HorizontalAlign.End)
     }
     .width('100%')
+    .padding(16)
     .bindSheet($$this.showImportFormatHelp, this.importFormatHelpBuilder(), {
       title: { title: ResourceManager.getString($r('app.string.import_format_help_title')) },
       height: SheetSize.MEDIUM,
