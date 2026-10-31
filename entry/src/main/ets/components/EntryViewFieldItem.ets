@@ -195,7 +195,7 @@ export struct EntryViewFieldItem {
    */
   private getFieldIcon(fieldView: FieldView): ResourceStr {
     if (fieldView.isDownload) {
-      return $r("app.media.ic_color_paperclip");
+      return this.getAttachmentTypeIcon(fieldView.key);
     }
     if (fieldView.isTotp) {
       return $r("app.media.ic_color_totp");
@@ -225,6 +225,46 @@ export struct EntryViewFieldItem {
       default:
         return $r("app.media.ic_color_note");
     }
+  }
+
+  /**
+   * 获取附件类型图标（按文件扩展名匹配：Word/Excel/PPT/PDF/文本/图片/音频/视频/KeePass 数据库/安装包/压缩包，未知类型显示通用文件图标）
+   */
+  private getAttachmentTypeIcon(fileName: string): ResourceStr {
+    if (FilenameUtils.isWord(fileName)) {
+      return $r('app.media.ic_file_type_word');
+    }
+    if (FilenameUtils.isExcel(fileName)) {
+      return $r('app.media.ic_file_type_excel');
+    }
+    if (FilenameUtils.isPpt(fileName)) {
+      return $r('app.media.ic_file_type_ppt');
+    }
+    if (FilenameUtils.isPdf(fileName)) {
+      return $r('app.media.ic_file_type_pdf');
+    }
+    if (FilenameUtils.isTextFile(fileName)) {
+      return $r('app.media.ic_file_type_text');
+    }
+    if (FilenameUtils.isImage(fileName)) {
+      return $r('app.media.ic_file_type_image');
+    }
+    if (FilenameUtils.isAudio(fileName)) {
+      return $r('app.media.ic_file_type_audio');
+    }
+    if (FilenameUtils.isVideo(fileName)) {
+      return $r('app.media.ic_file_type_video');
+    }
+    if (FilenameUtils.isKdbx(fileName)) {
+      return $r('app.media.ic_file_type_kdbx');
+    }
+    if (FilenameUtils.isApk(fileName)) {
+      return $r('app.media.ic_file_type_apk');
+    }
+    if (FilenameUtils.isCompressed(fileName)) {
+      return $r('app.media.ic_file_type_compressed');
+    }
+    return $r('app.media.ic_file_type_file');
   }
 
   /**

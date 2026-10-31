@@ -10,6 +10,64 @@ export class FilenameUtils {
   private static IMAGE_EXTENSIONS: string[] = ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'heic','svg', 'heif'];
 
   /**
+   * 文本文件扩展名列表
+   */
+  private static TEXT_EXTENSIONS: string[] =
+    ['txt', 'md', 'log', 'json', 'csv', 'tsv', 'ini', 'conf', 'config', 'properties', 'xml', 'html', 'htm', 'css',
+      'js', 'ts', 'c', 'cpp', 'h', 'hpp', 'java', 'py', 'sh', 'bat', 'cmd', 'rb', 'go', 'php', 'sql', 'yml', 'yaml'];
+
+  /**
+   * 音频文件扩展名列表
+   */
+  private static AUDIO_EXTENSIONS: string[] =
+    ['mp3', 'mp2', 'wav', 'aiff', 'au', 'm4a', 'ogg', 'flac', 'mid', 'amr', 'aac', 'alac', 'wma', 'mmf', 'ra'];
+
+  /**
+   * 视频文件扩展名列表
+   */
+  private static VIDEO_EXTENSIONS: string[] =
+    ['mp4', 'flv', 'wmv', 'webm', 'm4v', '3gp', 'mkv', 'mov', 'mpeg', 'mpg', 'rm', 'rmvb', 'ogv', 'avi'];
+
+  /**
+   * 压缩包文件扩展名列表
+   */
+  private static COMPRESSED_EXTENSIONS: string[] =
+    ['zip', '7z', 'lz', 'jar', 'tar', 'rar', 'gz', 'gzip', 'bzip', 'bz2', 'xz', 'cab', 'sfx', 'z', 'iso', 'dmg'];
+
+  /**
+   * 安装包文件扩展名列表
+   */
+  private static APK_EXTENSIONS: string[] = ['apk', 'hap'];
+
+  /**
+   * KeePass 数据库文件扩展名列表
+   */
+  private static KDBX_EXTENSIONS: string[] = ['kdbx', 'kdb', 'kdbp'];
+
+  /**
+   * PDF 文件扩展名列表
+   */
+  private static PDF_EXTENSIONS: string[] = ['pdf'];
+
+  /**
+   * Word 文档扩展名列表
+   */
+  private static WORD_EXTENSIONS: string[] =
+    ['doc', 'docx', 'docm', 'dot', 'dotx', 'dotm', 'rtf', 'odt', 'fodt'];
+
+  /**
+   * Excel 表格扩展名列表
+   */
+  private static EXCEL_EXTENSIONS: string[] =
+    ['xls', 'xlsx', 'xlsm', 'xlsb', 'xlt', 'xltx', 'xltm', 'ods', 'fods'];
+
+  /**
+   * PowerPoint 幻灯片扩展名列表
+   */
+  private static PPT_EXTENSIONS: string[] =
+    ['ppt', 'pptx', 'pptm', 'pps', 'ppsx', 'ppsm', 'pot', 'potx', 'potm', 'odp', 'fodp'];
+
+  /**
    * 获取文件名
    * @param filePath 文件路径
    */
@@ -129,6 +187,106 @@ export class FilenameUtils {
   public static isImage(fileName: string): boolean {
     const ext = FilenameUtils.getFileExt(fileName).toLowerCase();
     return FilenameUtils.IMAGE_EXTENSIONS.includes(ext);
+  }
+
+  /**
+   * 判断文件是否为文本格式
+   * @param fileName 文件名
+   * @returns 是否为文本
+   */
+  public static isTextFile(fileName: string): boolean {
+    const ext = FilenameUtils.getFileExt(fileName).toLowerCase();
+    return FilenameUtils.TEXT_EXTENSIONS.includes(ext);
+  }
+
+  /**
+   * 判断文件是否为音频格式
+   * @param fileName 文件名
+   * @returns 是否为音频
+   */
+  public static isAudio(fileName: string): boolean {
+    const ext = FilenameUtils.getFileExt(fileName).toLowerCase();
+    return FilenameUtils.AUDIO_EXTENSIONS.includes(ext);
+  }
+
+  /**
+   * 判断文件是否为视频格式
+   * @param fileName 文件名
+   * @returns 是否为视频
+   */
+  public static isVideo(fileName: string): boolean {
+    const ext = FilenameUtils.getFileExt(fileName).toLowerCase();
+    return FilenameUtils.VIDEO_EXTENSIONS.includes(ext);
+  }
+
+  /**
+   * 判断文件是否为压缩包格式
+   * @param fileName 文件名
+   * @returns 是否为压缩包
+   */
+  public static isCompressed(fileName: string): boolean {
+    const ext = FilenameUtils.getFileExt(fileName).toLowerCase();
+    return FilenameUtils.COMPRESSED_EXTENSIONS.includes(ext);
+  }
+
+  /**
+   * 判断文件是否为安装包格式（apk/hap）
+   * @param fileName 文件名
+   * @returns 是否为安装包
+   */
+  public static isApk(fileName: string): boolean {
+    const ext = FilenameUtils.getFileExt(fileName).toLowerCase();
+    return FilenameUtils.APK_EXTENSIONS.includes(ext);
+  }
+
+  /**
+   * 判断文件是否为 KeePass 数据库格式
+   * @param fileName 文件名
+   * @returns 是否为 KeePass 数据库
+   */
+  public static isKdbx(fileName: string): boolean {
+    const ext = FilenameUtils.getFileExt(fileName).toLowerCase();
+    return FilenameUtils.KDBX_EXTENSIONS.includes(ext);
+  }
+
+  /**
+   * 判断文件是否为 PDF 格式
+   * @param fileName 文件名
+   * @returns 是否为 PDF
+   */
+  public static isPdf(fileName: string): boolean {
+    const ext = FilenameUtils.getFileExt(fileName).toLowerCase();
+    return FilenameUtils.PDF_EXTENSIONS.includes(ext);
+  }
+
+  /**
+   * 判断文件是否为 Word 文档格式
+   * @param fileName 文件名
+   * @returns 是否为 Word 文档
+   */
+  public static isWord(fileName: string): boolean {
+    const ext = FilenameUtils.getFileExt(fileName).toLowerCase();
+    return FilenameUtils.WORD_EXTENSIONS.includes(ext);
+  }
+
+  /**
+   * 判断文件是否为 Excel 表格格式
+   * @param fileName 文件名
+   * @returns 是否为 Excel 表格
+   */
+  public static isExcel(fileName: string): boolean {
+    const ext = FilenameUtils.getFileExt(fileName).toLowerCase();
+    return FilenameUtils.EXCEL_EXTENSIONS.includes(ext);
+  }
+
+  /**
+   * 判断文件是否为 PowerPoint 幻灯片格式
+   * @param fileName 文件名
+   * @returns 是否为 PowerPoint 幻灯片
+   */
+  public static isPpt(fileName: string): boolean {
+    const ext = FilenameUtils.getFileExt(fileName).toLowerCase();
+    return FilenameUtils.PPT_EXTENSIONS.includes(ext);
   }
 
   /**
