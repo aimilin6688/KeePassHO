@@ -14,9 +14,6 @@ import { ImageViewerDialog } from './ImageViewerDialog';
 import { TotpQrDialog } from './TotpQrDialog';
 import { TanService } from '../services/TanService';
 
-/** 图片附件缩略图卡片高度（vp）：大图 Cover 裁切显示；原图不超过此高度的按原始尺寸 1:1 显示 */
-const ATTACH_THUMB_CARD_HEIGHT: number = 160;
-
 /**
  * 构建字段项
  */
@@ -33,12 +30,8 @@ export class FieldView {
   otpValue: string = '';
   fileSizeStr: string = '';
   isImageFile: boolean = false;
-  /** 图片附件缩略图（解码成功后赋值，@Observed 赋值即刷新行内展示） */
+  /** 图片附件缩略图（解码成功后赋值，@Observed 赋值即替换行首回形针图标） */
   thumbPixelMap?: image.PixelMap | undefined;
-  /** 原始图片宽度（px）：小图（不超过缩略图卡片）按原始尺寸 1:1 显示，不放大 */
-  thumbWidthPx: number = 0;
-  /** 原始图片高度（px） */
-  thumbHeightPx: number = 0;
   /** 缩略图解码已发起（防同一附件重复解码；磁盘引用内容未就绪时不置位） */
   thumbRequested: boolean = false;
   /** 值下方补充提示文本（如到期剩余天数），空串不渲染 */
@@ -75,7 +68,7 @@ export class FieldView {
   /**
    * 请求解码图片附件缩略图：
    * 内容未就绪（磁盘引用未回读）时不置位 thumbRequested，待内容回读后再次调用；
-   * 解码失败静默回退（保持原行样式，整行点击仍可进全屏预览）
+   * 解码失败静默回退（保持回形针图标，整行点击仍可进全屏预览）
    */
   requestThumbnail(): void {
     if (!this.isImageFile || this.thumbRequested) {
@@ -89,8 +82,6 @@ export class FieldView {
     ImageThumbUtils.decodeThumbnail(buffer).then((thumbnail: ImageThumbnail | undefined) => {
       if (thumbnail) {
         this.thumbPixelMap = thumbnail.pixelMap;
-        this.thumbWidthPx = thumbnail.widthPx;
-        this.thumbHeightPx = thumbnail.heightPx;
       }
     });
   }
@@ -268,11 +259,20 @@ export struct EntryViewFieldItem {
 
   build() {
     Row() {
-      // 左侧图标
-      Image(this.getFieldIcon(this.field))
-        .width(36)
-        .height(36)
-        .margin({ right: 12 })
+      // 左侧图标：图片附件缩略图解码成功后原位替换回形针图标（未就绪/解码失败时回退图标）
+      if (this.field.isImageFile && this.field.thumbPixelMap) {
+        Image(this.field.thumbPixelMap)
+          .width(36)
+          .height(36)
+          .borderRadius(8)
+          .objectFit(ImageFit.Cover)
+          .margin({ right: 12 })
+      } else {
+        Image(this.getFieldIcon(this.field))
+          .width(36)
+          .height(36)
+          .margin({ right: 12 })
+      }
       // 中间内容区域
       Column() {
         // 左上角小标题显示标签提示信息（附件类型突出文件名）
@@ -315,31 +315,6 @@ export struct EntryViewFieldItem {
             .width('100%')
             .textAlign(TextAlign.Start)
             .margin({ top: 2 })
-        }
-
-        // 图片附件缩略图：直接展示图片内容，点击整行进全屏预览。
-        // 小图（原图不超过缩略图卡片高度）按原始尺寸 1:1 显示，不放大；
-        // 大图固定 160vp 卡片（Cover 裁切防多图撑爆页面）
-        if (this.field.isImageFile && this.field.thumbPixelMap) {
-          if (this.field.thumbWidthPx > 0 && this.field.thumbHeightPx > 0 &&
-            this.field.thumbHeightPx <= this.getUIContext().vp2px(ATTACH_THUMB_CARD_HEIGHT)) {
-            // 小图：原始尺寸显示（宽度超限时 constraintSize 兜底等比收缩）
-            Image(this.field.thumbPixelMap)
-              .objectFit(ImageFit.Contain)
-              .width(this.getUIContext().px2vp(this.field.thumbWidthPx))
-              .height(this.getUIContext().px2vp(this.field.thumbHeightPx))
-              .constraintSize({ maxWidth: '100%' })
-              .borderRadius(4)
-              .margin({ top: 8 })
-          } else {
-            // 大图：160vp Cover 卡片
-            Image(this.field.thumbPixelMap)
-              .objectFit(ImageFit.Cover)
-              .width('100%')
-              .height(ATTACH_THUMB_CARD_HEIGHT)
-              .borderRadius(8)
-              .margin({ top: 8 })
-          }
         }
       }
       .layoutWeight(1)
