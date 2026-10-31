@@ -289,6 +289,13 @@ export struct DatabaseView {
    * 重置分组状态并重载新当前库内容
    */
   onCurrentDatabaseChanged: Callback<emitter.EventData> = (eventData: emitter.EventData) => {
+    // 注册表空态（换库流程 FileService.init() 清表 / 锁定 / 关闭数据库）是瞬态中间过程：
+    // 新库 setFileParam 入表后会再次广播本事件并重载；此处按空会话重载会误触
+    // initData 的「无效的数据库」提示与返回，故跳过
+    if (!FileService.hasOpenDatabase()) {
+      hilog.info(DOMAIN, TAG, 'Current database cleared (switch/lock/close in progress), skip reload');
+      return;
+    }
     hilog.info(DOMAIN, TAG, 'Current database changed, reloading view');
     this.currentGroupId = '';
     this.currentGroup = undefined;
