@@ -2413,6 +2413,18 @@
       "value": "复制\n分组名"
     },
     {
+      "name": "menu_copy_username",
+      "value": "复制用户名"
+    },
+    {
+      "name": "menu_copy_password",
+      "value": "复制密码"
+    },
+    {
+      "name": "menu_copy_group_name",
+      "value": "复制分组名"
+    },
+    {
       "name": "more_button_text",
       "value": "更多"
     },

@@ -2485,6 +2485,18 @@
       "value": "Copy Group Name"
     },
     {
+      "name": "menu_copy_username",
+      "value": "Copy Username"
+    },
+    {
+      "name": "menu_copy_password",
+      "value": "Copy Password"
+    },
+    {
+      "name": "menu_copy_group_name",
+      "value": "Copy Group Name"
+    },
+    {
       "name": "more_button_text",
       "value": "More"
     },

@@ -173,6 +173,7 @@ export struct DatabaseView {
   @State showMoreMenu: boolean = false; // 是否显示更多操作菜单
   @State moreMenuX: number = 0; // 更多菜单X坐标
   @State moreMenuY: number = 0; // 更多菜单Y坐标
+  @State moreMenuWidth: number = 0; // 更多菜单宽度（随按钮数量与可用宽度自适应）
   // 数据库切换面板（M3）：半模态显示状态 + 面板数据刷新节拍（每次展开自增）
   @State showDatabaseSwitcher: boolean = false;
   @State switcherRefreshTick: number = 0;
@@ -887,6 +888,8 @@ export struct DatabaseView {
    */
   private navigateToGroup(group: KdbxGroup, updateBreadcrumb: boolean = true) {
     hilog.info(DOMAIN, TAG, `Navigate to group: ${group.uuid.id}`);
+    // 切换分组时自动关闭长按弹出的操作按钮组，避免浮层残留到新分组
+    this.hideMoreMenu();
     this.saveCurrentScrollState();
     // 数据重建会重置 List 滚动，切换前先捕获目标分组记忆的滚动位置
     const savedIndex: number = this.groupFirstVisibleIndex.get(group.uuid.id) ?? 0;
@@ -998,6 +1001,8 @@ export struct DatabaseView {
    */
   private navigateToParentGroup() {
     hilog.info(DOMAIN, TAG, `Navigate to parent group`);
+    // 系统返回/标题栏返回上一个分组时自动关闭长按弹出的操作按钮组
+    this.hideMoreMenu();
     this.saveCurrentScrollState();
     const applySwitch = (): void => {
       if (this.currentGroup && this.currentGroup.parentGroup) {
@@ -1166,7 +1171,7 @@ export struct DatabaseView {
       if (KdbxUtils.getFieldValueString(item.fields, KdbxUtils.FIELD_USERNAME) !== '') {
         MenuItem({
           startIcon: $r('app.media.ic_copy'),
-          content: '复制用户名',
+          content: $r('app.string.menu_copy_username'),
         }).onClick(() => {
           this.copyUsername(item);
         })
@@ -1176,7 +1181,7 @@ export struct DatabaseView {
       if (KdbxUtils.getFieldValueString(item.fields, KdbxUtils.FIELD_PASSWORD) !== '') {
         MenuItem({
           startIcon: $r('app.media.ic_copy'),
-          content: '复制密码',
+          content: $r('app.string.menu_copy_password'),
         }).onClick(() => {
           this.copyPassword(item);
         })
@@ -1185,7 +1190,7 @@ export struct DatabaseView {
       // 收藏/取消收藏
       MenuItem({
         startIcon: $r('app.media.ic_favorite'),
-        content: KdbxUtils.isFavorite(item) ? '取消收藏' : '收藏',
+        content: KdbxUtils.isFavorite(item) ? $r('app.string.unfavorite_button_text') : $r('app.string.favorite_button_text'),
       }).onClick(() => {
         this.selectedItem = item;
         this.toggleFavorite();
@@ -1194,7 +1199,7 @@ export struct DatabaseView {
       // 置顶/取消置顶
       MenuItem({
         startIcon: $r('app.media.ic_top'),
-        content: KdbxUtils.isPinned(item) ? '取消置顶' : '置顶',
+        content: KdbxUtils.isPinned(item) ? $r('app.string.unpin_button_text') : $r('app.string.pin_button_text'),
       }).onClick(() => {
         this.selectedItem = item;
         this.togglePin();
@@ -1203,7 +1208,7 @@ export struct DatabaseView {
       // 编辑
       MenuItem({
         startIcon: $r('app.media.ic_edit'),
-        content: '编辑',
+        content: $r('app.string.edit_button_text'),
       }).onClick(() => {
         this.editEntry(item);
       })
@@ -1221,7 +1226,7 @@ export struct DatabaseView {
       // 选择
       MenuItem({
         startIcon: $r('app.media.ic_check'),
-        content: '选择',
+        content: $r('app.string.select_button'),
       }).onClick(() => {
         this.selectedItem = item;
         this.enterSelectionMode(item);
@@ -1230,7 +1235,7 @@ export struct DatabaseView {
       // 删除
       MenuItem({
         startIcon: $r('app.media.ic_delete'),
-        content: '删除',
+        content: $r('app.string.delete_button_text'),
       }).onClick(() => {
         this.selectedItem = item;
         this.deleteItem(item);
@@ -1249,7 +1254,7 @@ export struct DatabaseView {
       // 复制分组名
       MenuItem({
         startIcon: $r('app.media.ic_copy'),
-        content: '复制分组名',
+        content: $r('app.string.menu_copy_group_name'),
       }).onClick(() => {
         this.copyGroupName(item);
       })
@@ -1257,7 +1262,7 @@ export struct DatabaseView {
       // 收藏/取消收藏
       MenuItem({
         startIcon: $r('app.media.ic_favorite'),
-        content: KdbxUtils.isFavorite(item) ? '取消收藏' : '收藏',
+        content: KdbxUtils.isFavorite(item) ? $r('app.string.unfavorite_button_text') : $r('app.string.favorite_button_text'),
       }).onClick(() => {
         this.selectedItem = item;
         this.toggleFavorite();
@@ -1266,7 +1271,7 @@ export struct DatabaseView {
       // 置顶/取消置顶
       MenuItem({
         startIcon: $r('app.media.ic_top'),
-        content: KdbxUtils.isPinned(item) ? '取消置顶' : '置顶',
+        content: KdbxUtils.isPinned(item) ? $r('app.string.unpin_button_text') : $r('app.string.pin_button_text'),
       }).onClick(() => {
         this.selectedItem = item;
         this.togglePin();
@@ -1275,7 +1280,7 @@ export struct DatabaseView {
       // 编辑
       MenuItem({
         startIcon: $r('app.media.ic_edit'),
-        content: '编辑',
+        content: $r('app.string.edit_button_text'),
       }).onClick(() => {
         this.editGroup(item);
       })
@@ -1293,7 +1298,7 @@ export struct DatabaseView {
       // 选择
       MenuItem({
         startIcon: $r('app.media.ic_check'),
-        content: '选择',
+        content: $r('app.string.select_button'),
       }).onClick(() => {
         this.selectedItem = item;
         this.enterSelectionMode(item);
@@ -1302,7 +1307,7 @@ export struct DatabaseView {
       // 删除
       MenuItem({
         startIcon: $r('app.media.ic_delete'),
-        content: '删除',
+        content: $r('app.string.delete_button_text'),
       }).onClick(() => {
         this.selectedItem = item;
         this.deleteItem(item);
@@ -1322,14 +1327,19 @@ export struct DatabaseView {
     this.selectedItem = item;
     this.selectedItemIndex = index;
 
-    // 计算菜单水平位置（右对齐）
-    const menuWidth = 280; // 菜单宽度
+    // 计算菜单宽度（右对齐）：实际宽度随按钮数变化，回收站内可恢复时多一个"恢复"按钮，
+    // 宽度 = 按钮数×48 + 按钮间距×2 + 左右内边距8（4×2），须与 MoreActionsMenu 布局参数保持一致
+    const buttonCount = 5 + (this.canRestoreItem(item) ? 1 : 0);
+    let menuWidth = buttonCount * 48 + (buttonCount - 1) * 2 + 8;
     // 判断是否处于分栏模式
     const isSplitMode = this.windowInfo.isSplitMode;
     // 在分栏模式下使用导航栏宽度，非分栏模式下使用屏幕宽度
     const availableWidth = isSplitMode ? this.currentNavBarWidth : this.screenWidth;
+    // 可用宽度不足时压缩菜单宽度（内部按钮经 layoutWeight 等比收窄），两侧各保留 8vp 边距
+    menuWidth = Math.min(menuWidth, Math.max(0, availableWidth - 16));
+    this.moreMenuWidth = menuWidth;
     // 右对齐，确保不超出可用宽度边界
-    this.moreMenuX = availableWidth - menuWidth - 12;
+    this.moreMenuX = Math.max(8, availableWidth - menuWidth - 8);
 
     // 计算菜单垂直位置
     let itemTopY: number = this.headerHeight + 12 + index * (70 + 8);
@@ -1795,7 +1805,7 @@ export struct DatabaseView {
         })
 
       // 菜单内容（横向排列）
-      Row({ space: 12 }) {
+      Row({ space: 2 }) {
         // 收藏按钮
         Column({ space: 8 }) {
           Button() {
@@ -1808,17 +1818,20 @@ export struct DatabaseView {
                 .fontSize(12)
                 .fontColor($r('app.color.text_primary'))
                 .margin({ top: 4 })
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
             .alignItems(HorizontalAlign.Center)
           }
           .height(48)
-          .width(52)
+          .width('100%')
           .backgroundColor(Color.Transparent)
           .borderRadius(8)
           .onClick(() => {
             this.toggleFavorite();
           })
         }
+        .layoutWeight(1)
 
         // 置顶按钮
         Column({ space: 8 }) {
@@ -1832,20 +1845,23 @@ export struct DatabaseView {
                 .fontSize(12)
                 .fontColor($r('app.color.text_primary'))
                 .margin({ top: 4 })
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
             .alignItems(HorizontalAlign.Center)
           }
           .height(48)
-          .width(52)
+          .width('100%')
           .backgroundColor(Color.Transparent)
           .borderRadius(8)
           .onClick(() => {
             this.togglePin();
           })
         }
+        .layoutWeight(1)
 
         // 编辑按钮
-        Column() {
+        Column({ space: 8 }) {
           Button() {
             Column() {
               Image($r('app.media.ic_edit'))
@@ -1856,13 +1872,15 @@ export struct DatabaseView {
                 .fontSize(12)
                 .fontColor($r('app.color.text_primary'))
                 .margin({ top: 4 })
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
             .alignItems(HorizontalAlign.Center)
           }
+          .height(48)
+          .width('100%')
           .backgroundColor(Color.Transparent)
           .borderRadius(8)
-          .height(48)
-          .width(52)
           .onClick(() => {
             if (this.selectedItem instanceof KdbxEntry) {
               this.editEntry(this.selectedItem as KdbxEntry);
@@ -1871,6 +1889,7 @@ export struct DatabaseView {
             }
           })
         }
+        .layoutWeight(1)
 
         // 选择按钮
         Column({ space: 8 }) {
@@ -1880,15 +1899,17 @@ export struct DatabaseView {
                 .width(28)
                 .height(28)
                 .fillColor($r('app.color.text_primary'))
-              Text('选择')
+              Text($r('app.string.select_button'))
                 .fontSize(12)
                 .fontColor($r('app.color.text_primary'))
                 .margin({ top: 4 })
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
             .alignItems(HorizontalAlign.Center)
           }
           .height(48)
-          .width(52)
+          .width('100%')
           .backgroundColor(Color.Transparent)
           .borderRadius(8)
           .onClick(() => {
@@ -1897,6 +1918,7 @@ export struct DatabaseView {
             }
           })
         }
+        .layoutWeight(1)
 
         // 恢复到原位置按钮（回收站内且可恢复时显示）
         if (this.canRestoreItem(this.selectedItem)) {
@@ -1911,11 +1933,13 @@ export struct DatabaseView {
                   .fontSize(12)
                   .fontColor($r('app.color.text_primary'))
                   .margin({ top: 4 })
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
               }
               .alignItems(HorizontalAlign.Center)
             }
             .height(48)
-            .width(52)
+            .width('100%')
             .backgroundColor(Color.Transparent)
             .borderRadius(8)
             .onClick(() => {
@@ -1924,6 +1948,7 @@ export struct DatabaseView {
               }
             })
           }
+          .layoutWeight(1)
         }
 
         // 删除按钮
@@ -1938,11 +1963,13 @@ export struct DatabaseView {
                 .fontSize(12)
                 .fontColor($r('app.color.text_primary'))
                 .margin({ top: 4 })
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
             .alignItems(HorizontalAlign.Center)
           }
           .height(48)
-          .width(52)
+          .width('100%')
           .backgroundColor(Color.Transparent)
           .borderRadius(8)
           .onClick(() => {
@@ -1951,13 +1978,13 @@ export struct DatabaseView {
             }
           })
         }
+        .layoutWeight(1)
       }
-      .width('auto')
+      .width(this.moreMenuWidth)
       .height('auto')
       .borderRadius(12)
       .backgroundColor($r("app.color.card_bg"))
-      .padding(12)
-      .justifyContent(FlexAlign.SpaceEvenly)
+      .padding({ left: 4, right: 4, top: 12, bottom: 12 })
       .borderColor($r("app.color.toast_bg"))
       .shadow(ShadowStyle.OUTER_DEFAULT_MD)
       .position({
