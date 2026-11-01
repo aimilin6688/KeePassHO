@@ -934,7 +934,7 @@
     },
     {
       "name": "downloading",
-      "value": "正在下载..."
+      "value": "正在加载..."
     },
     {
       "name": "EntryEdit_invalid_db_or_group",

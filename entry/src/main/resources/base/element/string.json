@@ -946,7 +946,7 @@
     },
     {
       "name": "downloading",
-      "value": "Downloading database..."
+      "value": "Loading..."
     },
     {
       "name": "EntryEdit_invalid_db_or_group",
