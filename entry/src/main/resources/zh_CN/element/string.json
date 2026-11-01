@@ -1134,11 +1134,11 @@
     },
     {
       "name": "rollback_button_text",
-      "value": "还原"
+      "value": "恢复"
     },
     {
       "name": "dialog_rollback_confirm_message",
-      "value": "您确认要还原吗？"
+      "value": "您确认要恢复吗？"
     },
     {
       "name": "override_url",
