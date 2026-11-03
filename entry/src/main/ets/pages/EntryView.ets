@@ -274,7 +274,7 @@ export struct EntryView {
   // 添加单个附件属性
   private addBinary(key: string, binary: KdbxBinary | KdbxBinaryWithHash) {
     if (binary instanceof ProtectedValue) {
-      const fieldView = new FieldView(key, "", false, false, ByteUtils.stringToBuffer(binary.getText()));
+      const fieldView = new FieldView(key, "", false, false, ByteUtils.arrayToBuffer(binary.getBinary()));
       this.fields.push(fieldView);
       fieldView.requestThumbnail();
     }
