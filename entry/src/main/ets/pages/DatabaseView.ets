@@ -3291,6 +3291,8 @@ export struct DatabaseView {
       .translate({
         y: this.isBreadcrumbVisible && this.breadcrumbPosition === BreadcrumbPosition.BOTTOM ? -36 : 0
       })
+      // 高于 DraggableFabCluster 的 zIndex(999)：提示条弹出时「查看」等操作按钮不被悬浮按钮遮挡
+      .zIndex(1000)
 
       // 点击空白区域隐藏添加按钮
       Column()
