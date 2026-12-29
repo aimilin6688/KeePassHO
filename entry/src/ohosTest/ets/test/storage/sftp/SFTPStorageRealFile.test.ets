@@ -1,8 +1,11 @@
 import { beforeAll, describe, expect, it } from '@ohos/hypium';
 import { abilityDelegatorRegistry } from '@kit.TestKit';
 import { common } from '@kit.AbilityKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
+import { SshClient } from 'sftp-ohos';
 import { FTPStorage } from '../../../../../main/ets/storage/ftp/FTPStorage';
 import { FTPStorageConfig, ProtocolType } from '../../../../../main/ets/storage/ftp/FTPConfig';
+import { SftpHostKeys } from '../../../../../main/ets/storage/ftp/SftpHostKeys';
 import { StorageError, StorageErrorCodes } from '../../../../../main/ets/storage/StorageError';
 import { CommonUtils } from '../../../../../main/ets/common/utils/CommonUtils';
 import { FileInfo } from '../../../../../main/ets/storage/IFileStorage';
@@ -58,6 +61,28 @@ export default function SFTPStorageRealFileTest() {
       // 注入 ApplicationContext，供 FTPStorage 临时文件目录使用
       const appContext = abilityDelegatorRegistry.getAbilityDelegator().getAppContext();
       CommonUtils.init(appContext as common.UIAbilityContext);
+
+      // 设备集成测试无交互弹窗：先探测测试服务器指纹并写入受信记录
+      const probeClient = new SshClient();
+      try {
+        const fingerprint = await probeClient.probeHostKey({
+          host: SFTP_HOST,
+          port: SFTP_PORT,
+          timeoutSec: 10
+        });
+        const pinPath = SftpHostKeys.recordPath(SFTP_HOST, SFTP_PORT);
+        if (pinPath.length === 0) {
+          throw new Error('Cannot resolve SFTP host key record path');
+        }
+        const pinFile = fs.openSync(pinPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+        try {
+          fs.writeSync(pinFile.fd, fingerprint);
+        } finally {
+          fs.closeSync(pinFile);
+        }
+      } finally {
+        probeClient.dispose();
+      }
 
       fixture = await TestFixtures.loadUnitTestKdbx();
       storage = new FTPStorage();

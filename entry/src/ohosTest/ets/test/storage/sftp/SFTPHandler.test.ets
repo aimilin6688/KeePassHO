@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@ohos/hypium';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { abilityDelegatorRegistry } from '@kit.TestKit';
+import { common } from '@kit.AbilityKit';
 import {
   SFTPConfig,
   SFTPHandler,
@@ -8,6 +9,8 @@ import {
   SftpErrorCode,
   parseSftpErrorCode
 } from '../../../../../main/ets/storage/ftp/SFTPHandler';
+import { SftpHostKeys } from '../../../../../main/ets/storage/ftp/SftpHostKeys';
+import { CommonUtils } from '../../../../../main/ets/common/utils/CommonUtils';
 
 function makeConfig(): SFTPConfig {
   return {
@@ -213,6 +216,32 @@ export default function SFTPHandlerTest() {
 
   // 原生 .so 真实路径：模块加载 + tokio + TCP 连接被拒绝（loopback:1，确定性）
   describe('SFTPHandlerConnectTest', () => {
+    let pinPath: string = '';
+    const dummyPin = 'SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
+    beforeAll(() => {
+      const appContext = abilityDelegatorRegistry.getAbilityDelegator().getAppContext();
+      CommonUtils.init(appContext as common.UIAbilityContext);
+      // 预置 127.0.0.1:1 的受信指纹记录，使连接直接进入 TCP 失败路径而非主机指纹确认
+      pinPath = SftpHostKeys.recordPath('127.0.0.1', 1);
+      const file = fs.openSync(pinPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      try {
+        fs.writeSync(file.fd, dummyPin);
+      } finally {
+        fs.closeSync(file);
+      }
+    });
+
+    afterAll(() => {
+      try {
+        if (pinPath.length > 0 && fs.accessSync(pinPath)) {
+          fs.unlinkSync(pinPath);
+        }
+      } catch (_) {
+        // 忽略清理失败
+      }
+    });
+
     it('connect to unreachable port rejects with NETWORK_ERROR', 0, async () => {
       const handler = new SFTPHandler(makeUnreachableConfig());
       try {

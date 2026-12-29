@@ -1285,6 +1285,10 @@
       "value": "Server key changed. This could indicate impersonation. Replace the saved key only after independently verifying the change."
     },
     {
+      "name": "sftp_invalid_record",
+      "value": "The saved server fingerprint record is unreadable. Verify the server key again through a separate trusted channel before trusting it."
+    },
+    {
       "name": "sftp_previous",
       "value": "Previously trusted"
     },

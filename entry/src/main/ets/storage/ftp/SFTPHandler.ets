@@ -116,7 +116,7 @@ export class SFTPHandler implements IFTPHandler {
 
       const timeoutMs = this.config.timeout && this.config.timeout > 0 ? this.config.timeout : DEFAULT_TIMEOUT_MS;
       const verifiedKey = await SftpHostKeys.connect(client, {
-        host: this.config.host,
+        host: SftpHostKeys.normalizeHost(this.config.host),
         port: this.config.port,
         timeoutSec: Math.ceil(timeoutMs / 1000),
         keepaliveSec: this.config.keepaliveSec

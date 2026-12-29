@@ -35,6 +35,7 @@ import HuaweiDriveStorageTest from './storage/huawei/HuaweiDriveStorage.test';
 import HuaweiDriveClientTest from './storage/huawei/HuaweiDriveClient.test';
 import DownloadProgressAggregatorTest from './storage/huawei/DownloadProgressAggregator.test';
 import SFTPHandlerTest from './storage/sftp/SFTPHandler.test';
+import SftpHostKeysTest from './storage/sftp/SftpHostKeys.test';
 import SFTPStorageSemanticsTest from './storage/sftp/SFTPStorageSemantics.test';
 import SFTPStorageRealFileTest from './storage/sftp/SFTPStorageRealFile.test';
 
@@ -359,6 +360,9 @@ export default function testsuite() {
 
   // SFTP 处理器单元测试（错误码解析 / 未连接语义 / 原生连接失败路径）
   SFTPHandlerTest();
+
+  // SFTP 主机指纹记录单元测试（端点归一化 / 记录校验 / 无 UI 上下文失败关闭）
+  SftpHostKeysTest();
 
   // SFTP 存储层语义测试（FTPStorage L1 / CacheStorage 装饰器 / RecentFilesService L2）
   SFTPStorageSemanticsTest();
