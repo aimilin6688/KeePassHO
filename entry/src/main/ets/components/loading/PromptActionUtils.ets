@@ -50,6 +50,13 @@ export class PromptActionUtils {
       const uiContext = CommonUtils.getUiContext();
       const uiPromptAction = uiContext.getPromptAction()
       const componentContent = new ComponentContent(uiContext, value.builder, value.params)
+      // 弹框实例身份：同一 dialogId 可能被先后重开（旧弹框关闭动画未结束、新弹框已登记），
+      // 生命周期回调/失败清理只能摘除本次打开对应的登记，不能按 dialogId 误删新实例
+      const info: PromptActionInfo = {
+        dialogId: value.params.dialogId,
+        componentContent: componentContent,
+        openPromise: Promise.resolve()
+      }
 
       let hideOnSystemBack = value.options?.hideOnSystemBack ?? loadingDialogGlobalSettings.hideOnSystemBack
       let hideOnTouchOutside = value.options?.hideOnTouchOutside ?? loadingDialogGlobalSettings.hideOnTouchOutside
@@ -71,7 +78,7 @@ export class PromptActionUtils {
           }
         },
         onWillDisappear: () => {
-          PromptActionUtils.removeDialogInfo(value.params.dialogId);
+          PromptActionUtils.removeDialogInfo(info.dialogId, info.componentContent);
         }
       }
       // 注册表通道打开：closeCustomDialog(componentContent) 是与本接口配对的官方关闭通道，可到达实际渲染的弹窗；
@@ -81,14 +88,11 @@ export class PromptActionUtils {
       // 打开完成 promise 随信息登记：closeCustomDialog 需等待其完成，防 close 先于 open 到达的竞态
       const openPromise: Promise<void> = uiPromptAction.openCustomDialog(componentContent, options).catch((error: Error) => {
         hilog.error(DOMAIN, TAG, ` openCustomDialog dialogId: ${value.params.dialogId}, error = ${JSON.stringify(error)}`);
-        PromptActionUtils.removeDialogInfo(value.params.dialogId);
+        PromptActionUtils.removeDialogInfo(info.dialogId, info.componentContent);
         return Promise.reject(error);
       });
-      promptActionInfos.push({
-        dialogId: value.params.dialogId,
-        componentContent: componentContent,
-        openPromise: openPromise
-      })
+      info.openPromise = openPromise;
+      promptActionInfos.push(info);
       return openPromise;
     } catch (error) {
       hilog.error(DOMAIN, TAG, ` openCustomDialog dialogId: ${value.params.dialogId}, error = ${JSON.stringify(error)}`)
@@ -116,7 +120,7 @@ export class PromptActionUtils {
       // 发起关闭即同步摘除登记：existsCustomDialog/openCustomDialog 守卫立刻一致，
       // 否则关闭动画期间旧登记仍"存活"，紧跟的新 showLoading 会走 updateDialog
       // 刷新到正在消失的弹窗上（HUD 永久丢失，实测还原期无任何提示）
-      PromptActionUtils.removeDialogInfo(info.dialogId);
+      PromptActionUtils.removeDialogInfo(info.dialogId, info.componentContent);
       // 等待打开完成后再关闭：快任务（小文件下载）中 close 可能先于 open 完成到达，
       // 双通道 close 均会失败且异常被上层吞掉，弹窗随后完成打开将永久悬挂
       await info.openPromise.catch(() => {});
@@ -153,12 +157,16 @@ export class PromptActionUtils {
 
   /**
    * 移除弹窗信息
+   * @param dialogId 逻辑弹窗 ID
+   * @param componentContent 可选：仅移除该内容实例对应的登记（防旧实例延迟回调误删新实例）
    */
-  private static removeDialogInfo(dialogId?: string) {
+  private static removeDialogInfo(dialogId?: string, componentContent?: ComponentContent<object>) {
     if (!dialogId) {
       return;
     }
-    const index = promptActionInfos.findIndex(item => item.dialogId == dialogId)
+    const index = componentContent !== undefined
+      ? promptActionInfos.findIndex(item => item.dialogId == dialogId && item.componentContent === componentContent)
+      : promptActionInfos.findIndex(item => item.dialogId == dialogId)
     if (index >= 0) {
       promptActionInfos.splice(index, 1)
     }

@@ -6,7 +6,10 @@ import { PromptActionUtils } from './PromptActionUtils'
 
 export class LoadingDialogUtils {
   private timeoutMap: Map<string, number> = new Map();
-  private loadingList: Array<ResourceStr | LoadingSettings> = [];
+  /** 防闪烁延时计时器（单实例合并：连续 showLoading 只保留最后一次文案与一个计时器） */
+  private pendingLoadingTimer: number | undefined = undefined;
+  /** 待延时展示的最新 loading 文案 */
+  private pendingLoadingValue: ResourceStr | LoadingSettings | undefined = undefined;
 
   /**
    * 设置全局默认参数
@@ -20,17 +23,25 @@ export class LoadingDialogUtils {
    * @param value 可不传
    */
   async showLoading(value: ResourceStr | LoadingSettings = ''): Promise<void> {
-    this.loadingList.push(value);
+    // 记录最新文案；已有待展示计时器时不重复调度（合并短时间内的多次调用，
+    // 避免旧计时器弹出新入队文案 / 乱序覆盖导致文案闪烁或错误）
+    this.pendingLoadingValue = value;
+    if (this.pendingLoadingTimer !== undefined) {
+      return;
+    }
     // 延时100ms，避免loading闪烁
-    setTimeout(() => {
-      const param = this.loadingList.pop();
-      if (param) {
-        let loading = new LoadingActionOptions(LoadingState.LOADING, param)
-        if (PromptActionUtils.existsCustomDialog(LoadingState.LOADING)) {
-          this.updateDialog(loading)
-        } else {
-          this.showDialog(loading)
-        }
+    this.pendingLoadingTimer = setTimeout(() => {
+      this.pendingLoadingTimer = undefined;
+      const param = this.pendingLoadingValue;
+      this.pendingLoadingValue = undefined;
+      if (param === undefined || param === '') {
+        return;
+      }
+      let loading = new LoadingActionOptions(LoadingState.LOADING, param)
+      if (PromptActionUtils.existsCustomDialog(LoadingState.LOADING)) {
+        this.updateDialog(loading)
+      } else {
+        this.showDialog(loading)
       }
     }, 100);
   }
@@ -40,12 +51,22 @@ export class LoadingDialogUtils {
    * 隐藏 hud
    */
   async hideLoading(): Promise<void> {
-    if (this.loadingList.length > 0) {
-      this.loadingList = [];
-    }
+    // 取消尚未触发的延时展示：否则 hide 之后计时器仍会补开一个没有关闭者的 HUD
+    this.cancelPendingLoading();
     this.hide(LoadingState.LOADING).catch(() => {
       this.hideDialogDelay(LoadingState.LOADING, { hideDelay: 100 });
     })
+  }
+
+  /**
+   * 取消待展示的 loading（清除计时器与暂存文案）
+   */
+  private cancelPendingLoading(): void {
+    if (this.pendingLoadingTimer !== undefined) {
+      clearTimeout(this.pendingLoadingTimer);
+      this.pendingLoadingTimer = undefined;
+    }
+    this.pendingLoadingValue = undefined;
   }
 
   /**
