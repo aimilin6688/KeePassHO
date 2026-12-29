@@ -1101,6 +1101,38 @@
       "value": "Please enter server address"
     },
     {
+      "name": "sftp_review",
+      "value": "Verify server key"
+    },
+    {
+      "name": "sftp_first_use",
+      "value": "First connection. Check this fingerprint with the server administrator through a separate trusted channel. Cancel if unsure."
+    },
+    {
+      "name": "sftp_rotate_warning",
+      "value": "Server key changed. This could indicate impersonation. Replace the saved key only after independently verifying the change."
+    },
+    {
+      "name": "sftp_previous",
+      "value": "Previously trusted"
+    },
+    {
+      "name": "sftp_presented",
+      "value": "Server fingerprint"
+    },
+    {
+      "name": "sftp_confirm_key",
+      "value": "Verified, trust"
+    },
+    {
+      "name": "sftp_key_changed",
+      "value": "SFTP host key changed. Connection blocked. Verify the server key in SFTP settings."
+    },
+    {
+      "name": "sftp_verified",
+      "value": "Verified server key"
+    },
+    {
       "name": "ftp_host_empty",
       "value": "Server address cannot be empty"
     },

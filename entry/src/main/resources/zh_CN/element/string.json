@@ -1097,6 +1097,38 @@
       "value": "请输入服务器地址"
     },
     {
+      "name": "sftp_review",
+      "value": "核对服务器指纹"
+    },
+    {
+      "name": "sftp_first_use",
+      "value": "首次连接。请通过其他可信渠道向服务器管理员核对指纹，无法确认时请取消。"
+    },
+    {
+      "name": "sftp_rotate_warning",
+      "value": "服务器指纹已变化，可能有人冒充服务器。只有通过其他可信渠道确认换钥后，才可替换已保存的指纹。"
+    },
+    {
+      "name": "sftp_previous",
+      "value": "已保存的指纹"
+    },
+    {
+      "name": "sftp_presented",
+      "value": "当前服务器指纹"
+    },
+    {
+      "name": "sftp_confirm_key",
+      "value": "已核对，信任"
+    },
+    {
+      "name": "sftp_key_changed",
+      "value": "SFTP 服务器指纹已变化，已阻止连接。请在 SFTP 设置中核对服务器指纹。"
+    },
+    {
+      "name": "sftp_verified",
+      "value": "服务器指纹已验证"
+    },
+    {
       "name": "ftp_host_empty",
       "value": "服务器地址不能为空"
     },

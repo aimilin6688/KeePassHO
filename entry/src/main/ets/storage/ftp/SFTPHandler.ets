@@ -1,5 +1,6 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { SftpHostKeys } from './SftpHostKeys';
 import { SshClient } from 'sftp-ohos';
 import { TransferProgressCallback } from '../IFileStorage';
 import { FileItemInfo, IFTPHandler } from './IFTPHandler';
@@ -26,7 +27,8 @@ export enum SftpErrorCode {
   NO_SUCH_FILE = 7,
   DISPOSED = 8,
   NOT_CONNECTED = 9,
-  BAD_HANDLE = 10
+  BAD_HANDLE = 10,
+  UNTRUSTED_HOST_KEY = 11
 }
 
 /** 错误码映射表：数值 → 枚举 */
@@ -41,7 +43,8 @@ const SFTP_CODE_MAP: Map<number, SftpErrorCode> = new Map([
   [7, SftpErrorCode.NO_SUCH_FILE],
   [8, SftpErrorCode.DISPOSED],
   [9, SftpErrorCode.NOT_CONNECTED],
-  [10, SftpErrorCode.BAD_HANDLE]
+  [10, SftpErrorCode.BAD_HANDLE],
+  [11, SftpErrorCode.UNTRUSTED_HOST_KEY]
 ]);
 
 /**
@@ -96,6 +99,7 @@ export interface SFTPConfig {
 export class SFTPHandler implements IFTPHandler {
   private client: SshClient | undefined;
   private config: SFTPConfig;
+  private verifiedKey: string = '';
 
   constructor(config: SFTPConfig) {
     this.config = config;
@@ -111,7 +115,7 @@ export class SFTPHandler implements IFTPHandler {
       this.releaseClient();
 
       const timeoutMs = this.config.timeout && this.config.timeout > 0 ? this.config.timeout : DEFAULT_TIMEOUT_MS;
-      await client.connect({
+      const verifiedKey = await SftpHostKeys.connect(client, {
         host: this.config.host,
         port: this.config.port,
         timeoutSec: Math.ceil(timeoutMs / 1000),
@@ -124,6 +128,7 @@ export class SFTPHandler implements IFTPHandler {
       }
 
       await client.sftpInit();
+      this.verifiedKey = verifiedKey;
       this.client = client;
       hilog.info(DOMAIN, TAG, 'SFTP connected successfully');
     } catch (error) {
@@ -144,7 +149,14 @@ export class SFTPHandler implements IFTPHandler {
    * 检查是否已关闭（含断线感知：服务器掐断 / keepalive 超时）
    */
   public isClosed(): boolean {
-    return this.client === undefined || this.client.isClosed();
+    if (this.client === undefined || this.client.isClosed()) {
+      return true;
+    }
+    if (!SftpHostKeys.isCurrent(this.config.host, this.config.port, this.verifiedKey)) {
+      this.releaseClient();
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -359,7 +371,7 @@ export class SFTPHandler implements IFTPHandler {
    * 获取已连接的客户端，未连接时抛出 NOT_CONNECTED
    */
   private requireClient(): SshClient {
-    if (this.client === undefined || this.client.isClosed()) {
+    if (this.isClosed() || this.client === undefined) {
       throw new SftpError(SftpErrorCode.NOT_CONNECTED, 'SFTP client is not connected');
     }
     return this.client;
