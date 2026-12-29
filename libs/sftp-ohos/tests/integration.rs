@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -30,6 +31,7 @@ const TEST_PASS: &str = "testpass";
 
 #[derive(Clone)]
 struct TestSshServer {
+    attempts: Arc<AtomicUsize>,
     root: PathBuf,
 }
 
@@ -38,6 +40,7 @@ impl russh::server::Server for TestSshServer {
 
     fn new_client(&mut self, _peer: Option<SocketAddr>) -> Self::Handler {
         SshSession {
+            attempts: self.attempts.clone(),
             root: self.root.clone(),
             channels: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -45,6 +48,7 @@ impl russh::server::Server for TestSshServer {
 }
 
 struct SshSession {
+    attempts: Arc<AtomicUsize>,
     root: PathBuf,
     channels: Arc<Mutex<HashMap<ChannelId, Channel<Msg>>>>,
 }
@@ -54,6 +58,7 @@ impl russh::server::Handler for SshSession {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
         if user == TEST_USER && password == TEST_PASS {
             Ok(Auth::Accept)
         } else {
@@ -316,34 +321,48 @@ impl russh_sftp::server::Handler for FsSftpHandler {
 // 测试基建
 // ---------------------------------------------------------------------------
 
-/// 启动测试 SSH+SFTP 服务器，返回 (端口, tempdir 根)。
-async fn start_server() -> (u16, PathBuf) {
+struct Endpoint {
+    params: ConnectParams,
+    fingerprint: String,
+    attempts: Arc<AtomicUsize>,
+}
+
+async fn start_server() -> (Endpoint, PathBuf) {
     let root = tempfile::tempdir().expect("tempdir");
     let root_path = root.keep();
 
+    let key = russh::keys::key::KeyPair::generate_ed25519();
+    let fingerprint = format!("SHA256:{}", key.clone_public_key().unwrap().fingerprint());
+    let attempts = Arc::new(AtomicUsize::new(0));
     let config = russh::server::Config {
         auth_rejection_time: Duration::from_millis(10),
         auth_rejection_time_initial: Some(Duration::from_millis(10)),
-        keys: vec![russh::keys::key::KeyPair::generate_ed25519()],
+        keys: vec![key],
         ..Default::default()
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("local addr").port();
 
     let server = TestSshServer {
+        attempts: attempts.clone(),
         root: root_path.clone(),
     };
     tokio::spawn(async move {
         let mut server = server;
         let _ = server.run_on_socket(Arc::new(config), &listener).await;
     });
-    (port, root_path)
+    let endpoint = Endpoint {
+        params: ConnectParams::new("127.0.0.1", port),
+        fingerprint,
+        attempts,
+    };
+    (endpoint, root_path)
 }
 
-async fn connected_client(port: u16) -> SshClientCore {
+async fn connected_client(server: &Endpoint) -> SshClientCore {
     let client = SshClientCore::new();
     client
-        .connect(&ConnectParams::new("127.0.0.1", port))
+        .connect(&server.params, &server.fingerprint)
         .await
         .expect("connect");
     client
@@ -370,8 +389,8 @@ fn code_of(err: &sftp_ohos::SftpError) -> SftpErrorCode {
 
 #[tokio::test]
 async fn connect_auth_and_full_roundtrip() {
-    let (port, root) = start_server().await;
-    let client = connected_client(port).await;
+    let (server, root) = start_server().await;
+    let client = connected_client(&server).await;
 
     // 上传：分块写入 300KB（跨 256KB SFTP 上限，验证自动分块）
     let payload: Vec<u8> = (0..300 * 1024).map(|i| (i % 251) as u8).collect();
@@ -413,8 +432,8 @@ async fn connect_auth_and_full_roundtrip() {
 
 #[tokio::test]
 async fn exists_no_such_file_is_false_but_other_errors_throw() {
-    let (port, _root) = start_server().await;
-    let client = connected_client(port).await;
+    let (server, _root) = start_server().await;
+    let client = connected_client(&server).await;
 
     // 明确不存在 → false（唯一折叠为 false 的路径）
     assert!(!client.sftp_exists("/definitely/not/here").await.expect("exists"));
@@ -427,8 +446,8 @@ async fn exists_no_such_file_is_false_but_other_errors_throw() {
 
 #[tokio::test]
 async fn list_dir_returns_entries() {
-    let (port, root) = start_server().await;
-    let client = connected_client(port).await;
+    let (server, root) = start_server().await;
+    let client = connected_client(&server).await;
 
     std::fs::create_dir(root.join("adir")).unwrap();
     write_local(&root.join("a.txt"), b"hello");
@@ -451,11 +470,56 @@ async fn list_dir_returns_entries() {
 }
 
 #[tokio::test]
+async fn first_use_probes_without_password_then_connects_with_verified_key() {
+    let (server, _) = start_server().await;
+    let observed = SshClientCore::probe_host_key(&server.params).await.unwrap();
+    assert_eq!(observed, server.fingerprint);
+    assert_eq!(observed.len(), 50);
+    assert_eq!(server.attempts.load(Ordering::SeqCst), 0);
+
+    for count in 1..=2 {
+        let client = SshClientCore::new();
+        client.connect(&server.params, &observed).await.unwrap();
+        assert!(client.authenticate_password(TEST_USER, TEST_PASS).await.unwrap());
+        assert_eq!(server.attempts.load(Ordering::SeqCst), count);
+        client.disconnect().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn missing_or_invalid_pin_never_permits_authentication() {
+    let (server, _) = start_server().await;
+    let client = SshClientCore::new();
+    for pin in ["", "SHA256:", "invalid", &server.fingerprint[..49]] {
+        let err = client.connect(&server.params, pin).await.unwrap_err();
+        assert_eq!(err.code, SftpErrorCode::UntrustedHostKey);
+        assert!(client.is_closed());
+        let err = client.authenticate_password(TEST_USER, TEST_PASS).await.unwrap_err();
+        assert_eq!(err.code, SftpErrorCode::NotConnected);
+    }
+    assert_eq!(server.attempts.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn changed_key_blocks_authentication_and_drops_previous_session() {
+    let (first, _) = start_server().await;
+    let (second, _) = start_server().await;
+    let client = SshClientCore::new();
+    client.connect(&first.params, &first.fingerprint).await.unwrap();
+    let err = client.connect(&second.params, &first.fingerprint).await.unwrap_err();
+    assert_eq!(err.code, SftpErrorCode::UntrustedHostKey);
+    assert!(client.is_closed());
+    assert!(client.authenticate_password(TEST_USER, TEST_PASS).await.is_err());
+    assert_eq!(first.attempts.load(Ordering::SeqCst), 0);
+    assert_eq!(second.attempts.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn auth_failure_returns_false() {
-    let (port, _root) = start_server().await;
+    let (server, _root) = start_server().await;
     let client = SshClientCore::new();
     client
-        .connect(&ConnectParams::new("127.0.0.1", port))
+        .connect(&server.params, &server.fingerprint)
         .await
         .expect("connect");
     let ok = client
@@ -470,7 +534,7 @@ async fn connect_refused_maps_to_network_error() {
     let client = SshClientCore::new();
     // 127.0.0.1:1 无监听 → 立即 ECONNREFUSED → NETWORK_ERROR
     let err = client
-        .connect(&ConnectParams::new("127.0.0.1", 1))
+        .connect(&ConnectParams::new("127.0.0.1", 1), "")
         .await
         .unwrap_err();
     assert_eq!(code_of(&err), SftpErrorCode::NetworkError);
@@ -492,10 +556,10 @@ async fn operations_before_connect_throw_not_connected() {
 
 #[tokio::test]
 async fn sftp_ops_before_init_throw_not_connected() {
-    let (port, _root) = start_server().await;
+    let (server, _root) = start_server().await;
     let client = SshClientCore::new();
     client
-        .connect(&ConnectParams::new("127.0.0.1", port))
+        .connect(&server.params, &server.fingerprint)
         .await
         .expect("connect");
     // 已连接但未 sftp_init
@@ -505,8 +569,8 @@ async fn sftp_ops_before_init_throw_not_connected() {
 
 #[tokio::test]
 async fn bad_handle_throws() {
-    let (port, _root) = start_server().await;
-    let client = connected_client(port).await;
+    let (server, _root) = start_server().await;
+    let client = connected_client(&server).await;
 
     let err = client.sftp_read(4242, 1024).await.unwrap_err();
     assert_eq!(code_of(&err), SftpErrorCode::BadHandle);
@@ -518,14 +582,14 @@ async fn bad_handle_throws() {
 
 #[tokio::test]
 async fn dispose_makes_client_unusable() {
-    let (port, _root) = start_server().await;
-    let client = connected_client(port).await;
+    let (server, _root) = start_server().await;
+    let client = connected_client(&server).await;
 
     client.dispose();
     assert!(client.is_closed());
 
     let err = client
-        .connect(&ConnectParams::new("127.0.0.1", port))
+        .connect(&server.params, &server.fingerprint)
         .await
         .unwrap_err();
     assert_eq!(code_of(&err), SftpErrorCode::Disposed);
@@ -535,8 +599,8 @@ async fn dispose_makes_client_unusable() {
 
 #[tokio::test]
 async fn read_empty_file_returns_empty_immediately() {
-    let (port, root) = start_server().await;
-    let client = connected_client(port).await;
+    let (server, root) = start_server().await;
+    let client = connected_client(&server).await;
 
     write_local(&root.join("empty.bin"), b"");
     let handle = client.sftp_open_read("/empty.bin").await.expect("open");
@@ -547,8 +611,8 @@ async fn read_empty_file_returns_empty_immediately() {
 
 #[tokio::test]
 async fn server_side_disconnect_is_detected() {
-    let (port, _root) = start_server().await;
-    let client = connected_client(port).await;
+    let (server, _root) = start_server().await;
+    let client = connected_client(&server).await;
     assert!(!client.is_closed());
 
     // 强制断开（drop 内部连接）后 is_closed 立即为 true
@@ -562,12 +626,12 @@ async fn server_side_disconnect_is_detected() {
 
 #[tokio::test]
 async fn keepalive_config_is_accepted() {
-    let (port, _root) = start_server().await;
-    let mut params = ConnectParams::new("127.0.0.1", port);
+    let (server, _root) = start_server().await;
+    let mut params = server.params.clone();
     params.keepalive_sec = 1;
     params.timeout_sec = 5;
     let client = SshClientCore::new();
-    client.connect(&params).await.expect("connect with keepalive");
+    client.connect(&params, &server.fingerprint).await.expect("connect with keepalive");
     client
         .authenticate_password(TEST_USER, TEST_PASS)
         .await

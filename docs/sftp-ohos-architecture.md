@@ -65,13 +65,21 @@ entry/src/main/ets/storage/ftp/SFTPHandler.ets   业务消费层（IFileStorage 
 - `entry/oh-package.json5`：`"sftp-ohos": "file:../libs/sftp-ohos.har"`。
 - `entry/src/main/ets/storage/ftp/SFTPHandler.ets`：`import { SshClient } from 'sftp-ohos'`，含 `SftpErrorCode` 枚举与 `parseSftpErrorCode()`（用 `/\[sftp:(\d+)\]/` 解析原生层编码的错误码）。
 
+### 服务器身份校验
+
+按服务器地址和端口在应用沙箱单独保存 SHA-256 主机指纹。旧配置和新设备第一次使用时，需要先在前台核对。通过服务器管理界面或管理员提供的独立渠道核实，不能确定就取消。
+
+- `probeHostKey` 读取指纹后拒绝握手，不创建可用于认证的连接。只有 `connectPinned` 校验成功后才允许密码认证。
+- 指纹变更会阻止普通连接和自动重连。确认服务器确实换钥后，在 SFTP 设置页选择「核对服务器指纹」，对比新旧指纹。新握手验证通过后才替换旧记录。
+- Worker 只读取本机记录，不弹窗、不登记指纹。设备集成测试也需要先在测试设备上核对测试服务器的指纹。
+
 ## 3. 错误码跨语言契约（改动时必须三处同步）
 
 原生层错误消息编码格式为 `[sftp:{code}] {detail}`，错误码数值在三处必须一致：
 
 | 位置 | 内容 |
 |---|---|
-| `libs/sftp-ohos/src/error.rs` | `SftpErrorCode` 枚举（0=Unknown … 10=BadHandle，`#[repr(i32)]`） |
+| `libs/sftp-ohos/src/error.rs` | `SftpErrorCode` 枚举（0=Unknown … 11=UntrustedHostKey，`#[repr(i32)]`） |
 | `libs/sftp/libs/index.d.ts` | 手写声明中的注释说明 |
 | `entry/.../ftp/SFTPHandler.ets` | `SftpErrorCode` 枚举 + `SFTP_CODE_MAP` 映射表 |
 

@@ -80,6 +80,8 @@ export default function SFTPHandlerTest() {
         .assertEqual(SftpErrorCode.NOT_CONNECTED);
       expect(parseSftpErrorCode('[sftp:10] bad handle'))
         .assertEqual(SftpErrorCode.BAD_HANDLE);
+      expect(parseSftpErrorCode('[sftp:11] changed key'))
+        .assertEqual(SftpErrorCode.UNTRUSTED_HOST_KEY);
     });
 
     it('parseSftpErrorCode keeps code within wrapped context', 0, () => {

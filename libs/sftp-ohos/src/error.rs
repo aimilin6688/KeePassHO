@@ -32,6 +32,7 @@ pub enum SftpErrorCode {
     NotConnected = 9,
     /// 文件句柄无效（未打开或已关闭）
     BadHandle = 10,
+    UntrustedHostKey = 11,
 }
 
 /// 带 `SftpErrorCode` 的错误。
@@ -65,6 +66,12 @@ impl fmt::Display for SftpError {
 }
 
 impl std::error::Error for SftpError {}
+
+impl From<russh::Error> for SftpError {
+    fn from(err: russh::Error) -> Self {
+        map_russh_error(err)
+    }
+}
 
 /// russh（SSH 层）错误 → `SftpError`
 pub fn map_russh_error(e: russh::Error) -> SftpError {
