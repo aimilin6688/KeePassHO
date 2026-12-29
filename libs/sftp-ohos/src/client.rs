@@ -72,27 +72,29 @@ impl ConnectParams {
     }
 }
 
-/// 接受任意 host key 的 client handler。
-///
-/// 与现网 `@ohos-rs/ssh` 行为一致：不做 host key 校验（应用侧无 known_hosts
-/// 机制，用户配置只含 host/port/账号密码）。host key 固定校验列入后续增强。
-pub struct AcceptAllKeys;
+struct PinnedHostKey {
+    expected: String,
+}
 
 #[async_trait::async_trait]
-impl russh::client::Handler for AcceptAllKeys {
-    type Error = russh::Error;
+impl russh::client::Handler for PinnedHostKey {
+    type Error = SftpError;
 
     async fn check_server_key(
         &mut self,
-        _server_public_key: &russh::keys::key::PublicKey,
+        key: &russh::keys::key::PublicKey,
     ) -> Result<bool, Self::Error> {
+        let actual = format!("SHA256:{}", key.fingerprint());
+        if self.expected != actual {
+            return Err(SftpError::new(SftpErrorCode::UntrustedHostKey, actual));
+        }
         Ok(true)
     }
 }
 
 /// 已连接状态：SSH handle + 可选 SFTP 会话 + 打开的文件句柄表。
 struct Connected {
-    handle: Handle<AcceptAllKeys>,
+    handle: Handle<PinnedHostKey>,
     sftp: Option<SftpSession>,
     files: HashMap<u32, File>,
     next_handle: u32,
@@ -153,8 +155,22 @@ impl SshClientCore {
         Ok(())
     }
 
-    /// 建立 TCP 连接并完成 SSH 握手（不含认证）。
-    pub async fn connect(&self, params: &ConnectParams) -> Result<(), SftpError> {
+    /// 空指纹必定拒绝握手，只取回供用户核对的指纹。
+    pub async fn probe_host_key(params: &ConnectParams) -> Result<String, SftpError> {
+        match Self::new().connect(params, "").await {
+            Err(err) if err.code == SftpErrorCode::UntrustedHostKey => Ok(err.message),
+            Err(err) => Err(err),
+            Ok(()) => Err(SftpError::new(SftpErrorCode::HandshakeFailed, "missing host key")),
+        }
+    }
+
+    pub async fn connect(
+        &self,
+        params: &ConnectParams,
+        expected_fingerprint: &str,
+    ) -> Result<(), SftpError> {
+        let mut state = self.inner.state.lock().await;
+        state.take();
         self.ensure_not_disposed()?;
         let mut config = russh::client::Config::default();
         config.keepalive_interval = params.keepalive();
@@ -163,7 +179,7 @@ impl SshClientCore {
         let fut = russh::client::connect(
             Arc::new(config),
             (params.host.as_str(), params.port),
-            AcceptAllKeys,
+            PinnedHostKey { expected: expected_fingerprint.to_owned() },
         );
         let handle = tokio::time::timeout(params.timeout(), fut)
             .await
@@ -175,10 +191,9 @@ impl SshClientCore {
                         params.host, params.port, params.timeout_sec
                     ),
                 )
-            })?
-            .map_err(map_russh_error)?;
+            })??;
 
-        let mut state = self.inner.state.lock().await;
+        self.ensure_not_disposed()?;
         *state = Some(Connected {
             handle,
             sftp: None,

@@ -46,6 +46,6 @@ oh-package.json5，zip 布局报 `readPkgJson failed`。且依赖必须指向归
 
 ## 验证
 
-- host：`cargo test`（16/16，含 NO_SUCH_FILE/NetworkError/超时语义）
+- host：`cargo test`（含主机指纹校验、认证前拦截、NO_SUCH_FILE/NetworkError/超时语义）
 - ArkTS：`devecocli build --product mac_debug`（本机）+ `--modules entry@ohosTest`
 - 设备：`hdc shell aa test -b com.aimilin.keepassho -m entry_test -s unittest OpenHarmonyTestRunner -s class SFTPHandlerTest -s timeout 60000`

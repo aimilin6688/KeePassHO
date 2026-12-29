@@ -6,7 +6,7 @@
  *
  * Error convention: all rejected Promises throw `Error` whose message is
  * encoded as `[sftp:{code}] {detail}`; parse the code with the ArkTS-side
- * `SftpErrorCode` enum (see entry SFTPHandler.ets).
+ * `SftpErrorCode` enum (see entry SFTPHandler.ets). Code 11 rejects an untrusted host key.
  */
 
 /** Connection parameters. */
@@ -33,13 +33,15 @@ export interface FileStat {
 /**
  * SSH + SFTP client.
  *
- * Lifecycle: `connect` → `authenticatePassword` → `sftpInit` → sftp* ops →
+ * Lifecycle: `connectPinned` → `authenticatePassword` → `sftpInit` → sftp* ops →
  * `disconnect`. After `dispose` the instance must not be reused.
  * All async methods run on the native tokio thread pool.
  */
 export declare class SshClient {
   constructor()
-  connect(options: ConnectOptions): Promise<void>
+  /** Retrieve the SHA256 fingerprint without authenticating or opening a usable session. */
+  probeHostKey(options: ConnectOptions): Promise<string>
+  connectPinned(options: ConnectOptions, fingerprint: string): Promise<void>
   /** false = server rejected the credentials. */
   authenticatePassword(user: string, password: string): Promise<boolean>
   /** Idempotent. */

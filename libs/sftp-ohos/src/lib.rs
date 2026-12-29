@@ -11,7 +11,7 @@ pub mod client;
 pub mod error;
 pub mod sftp;
 
-pub use client::{AcceptAllKeys, ConnectParams, SshClientCore, DEFAULT_CONNECT_TIMEOUT_SEC, DEFAULT_KEEPALIVE_SEC};
+pub use client::{ConnectParams, SshClientCore, DEFAULT_CONNECT_TIMEOUT_SEC, DEFAULT_KEEPALIVE_SEC};
 pub use error::{SftpError, SftpErrorCode};
 pub use sftp::FileStat;
 
@@ -89,7 +89,7 @@ mod binding {
 
     /// SSH+SFTP 客户端。
     ///
-    /// 生命周期：`connect → authenticatePassword → sftpInit → sftp* → disconnect`。
+    /// 生命周期：`connectPinned → authenticatePassword → sftpInit → sftp* → disconnect`。
     /// `dispose` 后实例不可复用。所有异步方法返回 Promise，跑在原生 tokio
     /// 线程池，不阻塞 ArkTS 主线程。
     #[napi(js_name = "SshClient")]
@@ -106,11 +106,15 @@ mod binding {
             }
         }
 
-        /// 建立 TCP 连接并完成 SSH 握手（含 keepalive 配置）。
-        #[napi]
-        pub async fn connect(&self, options: ConnectOptions) -> Result<()> {
+        #[napi(js_name = "probeHostKey")]
+        pub async fn probe_host_key(&self, options: ConnectOptions) -> Result<String> {
+            SshClientCore::probe_host_key(&options.to_params()).await.map_err(to_napi_err)
+        }
+
+        #[napi(js_name = "connectPinned")]
+        pub async fn connect_pinned(&self, options: ConnectOptions, fingerprint: String) -> Result<()> {
             self.core
-                .connect(&options.to_params())
+                .connect(&options.to_params(), &fingerprint)
                 .await
                 .map_err(to_napi_err)
         }

@@ -7,6 +7,7 @@ import { FileService } from '../../services/FileService';
 import { RecentFilesService } from '../../services/RecentFilesService';
 import { LocationParam } from '../../services/beans/LocationParam';
 import { common } from '@kit.AbilityKit';
+import { SftpHostKeys } from './SftpHostKeys';
 import { FTPStorage } from './FTPStorage';
 
 const DOMAIN = 0x0000;
@@ -135,6 +136,7 @@ struct FTP {
 
   // 协议切换时的处理
   private onProtocolChange(value: ProtocolType) {
+    this.connectionStatus = '';
     this.protocol = value;
     // 根据协议设置默认端口
     if (value === ProtocolType.SFTP) {
@@ -162,6 +164,21 @@ struct FTP {
     StorageNavigation.pushFileList(StorageType.FTP, this.url, this.getStorageConfig());
   }
 
+  private async reviewHostKey(): Promise<void> {
+    this.isConnecting = true;
+    this.connectionStatus = '';
+    try {
+      const key = await SftpHostKeys.review(this.host, Number(this.port));
+      this.isErrorStatus = false;
+      this.connectionStatus = ResourceManager.getString($r('app.string.sftp_verified')) + '\n' + key;
+    } catch (error) {
+      this.isErrorStatus = true;
+      this.connectionStatus = error.message;
+    } finally {
+      this.isConnecting = false;
+    }
+  }
+
   // 测试FTP连接
   private async testConnection() {
     if (!this.checkParam()) {
@@ -173,7 +190,7 @@ struct FTP {
 
     try {
       // 简单测试连接
-      this.fileManager.init(this.getStorageConfig())
+      await this.fileManager.init(this.getStorageConfig())
         .exists(this.url)
         .then(result => {
           if (result !== undefined) {
@@ -353,6 +370,7 @@ struct FTP {
               { value: ProtocolType.FTP.toString() },
               { value: ProtocolType.SFTP.toString() }
             ])
+              .enabled(!this.isConnecting)
               .selected(this.protocol === ProtocolType.SFTP ? 1 : 0)
               .value(this.protocol.toString())
               .font({ size: 16, weight: FontWeight.Normal })
@@ -383,11 +401,13 @@ struct FTP {
               .textAlign(TextAlign.Start)
             Blank()
             TextInput({ text: this.host, placeholder: ResourceManager.getString($r('app.string.ftp_host_placeholder')) })
+              .enabled(!this.isConnecting)
               .height(40)
               .fontColor($r('app.color.text_primary'))
               .backgroundColor($r("app.color.card_bg"))
               .onChange((value: string) => {
                 this.host = value;
+                this.connectionStatus = '';
               })
               .width('60%')
           }
@@ -406,6 +426,7 @@ struct FTP {
               .textAlign(TextAlign.Start)
             Blank()
             TextInput({ text: this.port })
+              .enabled(!this.isConnecting)
               .height(40)
               .type(InputType.Number)
               .width('60%')
@@ -413,6 +434,7 @@ struct FTP {
               .backgroundColor($r("app.color.card_bg"))
               .onChange((value: string) => {
                 this.port = value;
+                this.connectionStatus = '';
               })
           }
           .width('100%')
@@ -523,6 +545,15 @@ struct FTP {
           }
 
 
+          if (this.protocol === ProtocolType.SFTP) {
+            Button($r('app.string.sftp_review'))
+              .enabled(!this.isConnecting && this.host.length > 0)
+              .margin({ top: 12 })
+              .onClick(() => {
+                this.reviewHostKey();
+              })
+          }
+
           // 连接状态
           if (this.connectionStatus) {
             Text(this.connectionStatus)
@@ -561,6 +592,7 @@ struct FTP {
             Blank()
             // 确定按钮
             Button($r('app.string.confirm_button_text'))
+              .enabled(!this.isConnecting)
               .height(40)
               .margin({ top: 20 })
               .backgroundColor($r('app.color.button_bg_blue'))
